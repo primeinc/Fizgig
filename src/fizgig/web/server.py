@@ -3313,10 +3313,8 @@ def _fetch_on_use(f):
     def work():
         try:
             from fizgig.scripts import fetch_models
-            w = next((w for w in fetch_models.model_candidates() if w.pref_key == f.pref_key), None)
-            if w is None:    # fetch-on-use models are intentionally absent from the bulk download catalog
-                w = fetch_models.Weight(f.pref_key, f.repo, f.path, f.size_gb, f.label,
-                                        gated=f.gated, local_name=f.local_name or None)
+            # The catalog adapter retains upstream revision, conversion and signature metadata.
+            w = fetch_models._weight_from_file(f)
             prefs = load_prefs()
             previous = str(prefs.get(f.pref_key) or "").strip()
             if not fetch_models.fetch_weight(w, user_data.MODELS_DIR, prefs, log=logger.info):
