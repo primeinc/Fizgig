@@ -92,7 +92,8 @@ def main():
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url, wait_until="domcontentloaded")
-                page.locator("#bootCover.done").wait_for(timeout=90000)
+                page.locator("#bootCover.done").wait_for(state="attached", timeout=90000)
+                expect(page.locator("#bootCover")).to_be_hidden()
                 if not page.locator('[data-tab="prefs"]').is_visible():
                     page.locator("#tabsToggle").click()
                 page.locator('[data-tab="prefs"]').click()

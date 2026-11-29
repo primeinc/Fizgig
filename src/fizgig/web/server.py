@@ -5149,8 +5149,7 @@ class Handler(BaseHTTPRequestHandler):
                 from fizgig.web import model_validation
                 family, key = str(b.get("family") or ""), str(b.get("key") or "")
                 try:
-                    from fizgig.families import form, registry
-                    desc = registry.get(family)
+                    desc = get_family(family)
                     if not desc or key not in form.model_keys(desc):
                         raise ValueError("Unknown model family or slot.")
                     # Verify the user's currently saved file, not an arbitrary path

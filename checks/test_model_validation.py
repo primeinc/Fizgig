@@ -240,3 +240,34 @@ def test_changed_file_without_hash_is_not_reported_as_a_matching_layout(tmp_path
     result = validate_path(str(file), _model(), lookup=lookup)
     assert result["state"] == "invalid"
     assert "modified" in result["message"]
+
+
+def test_verification_route_does_not_shadow_form_for_preset_requests():
+    """The actual HTTP preset handler must work before any model verification."""
+    import threading
+    from http.server import ThreadingHTTPServer
+    from urllib.request import Request, urlopen
+    from fizgig.web import server
+    from fizgig.families import registry
+
+    family = registry.get("sdxl")
+    preset = family.presets[0][0]
+    class LocalHandler(server.Handler):
+        password = None
+        local_only = True
+    with ThreadingHTTPServer(("127.0.0.1", 0), LocalHandler) as http:
+        worker = threading.Thread(target=http.serve_forever, daemon=True)
+        worker.start()
+        try:
+            req = Request(f"http://127.0.0.1:{http.server_port}/api/preset",
+                          data=json.dumps({"family": family.key, "name": preset,
+                                           "values": {}}).encode("utf-8"),
+                          headers={"Content-Type": "application/json",
+                                   "X-Fizgig-Token": server.TOKEN})
+            with urlopen(req, timeout=10) as response:
+                assert response.status == 200
+                result = json.load(response)
+            assert isinstance(result.get("values"), dict) and result["values"]
+        finally:
+            http.shutdown()
+            worker.join(timeout=5)
