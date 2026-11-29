@@ -19,7 +19,7 @@ function el(tag, attrs, ...children) {
   const props = attrs && typeof attrs === "object" && !Array.isArray(attrs) ? attrs : {};
   const content = props === attrs ? children : [attrs, ...children];
   const node = {
-    tag, props, children: [], style: {}, value: props.value || "", textContent: props.text || "",
+    tag, props, children: [], style: {}, dataset: {}, value: props.value || "", textContent: props.text || "",
     append(...items) {
       this.children.push(...items.flat(Infinity).filter(item => item !== undefined && item !== null));
     },
@@ -139,7 +139,7 @@ assert.equal(chipOf("future_model_dit").textContent, "Wrong file");
 S.modelInventory = {files:{future_model_dit:{...onDisk, ready:true, wrong_file:false}}};
 mock.renderPrefs();
 assert.equal(rowOf("future_model_dit").props["data-status"], "ready");
-assert.equal(chipOf("future_model_dit").textContent, "Ready");
+assert.equal(chipOf("future_model_dit").textContent, "On disk");
 S.prefs.future_model_dit = "";
 S.modelInventory = {files:{}};
 
