@@ -19,7 +19,7 @@ function el(tag, attrs, ...children) {
   const props = attrs && typeof attrs === "object" && !Array.isArray(attrs) ? attrs : {};
   const content = props === attrs ? children : [attrs, ...children];
   const node = {
-    tag, props, children: [], style: {}, value: props.value || "", textContent: props.text || "",
+    tag, props, children: [], style: {}, dataset: {}, value: props.value || "", textContent: props.text || "",
     append(...items) {
       this.children.push(...items.flat(Infinity).filter(item => item !== undefined && item !== null));
     },
