@@ -114,6 +114,7 @@ def main():
                         assert saved.value.ok, saved.value.text()
                     expect(field).to_have_value(str(path))
                     expect(button).to_be_enabled(timeout=30000)
+                    expect(row.get_by_role("button", name="Cancel", exact=True, include_hidden=True)).to_be_hidden()
                     # A new test clears the previous result synchronously.
                     with page.expect_response(lambda r: r.url.endswith("/api/models/verify")
                                               and r.request.method == "POST") as started:
@@ -122,6 +123,7 @@ def main():
                     result = row.locator(".mp-model-meta [data-result]")
                     expect(result).to_have_attribute("data-result", expected, timeout=150000)
                     expect(button).to_be_enabled()
+                    expect(row.get_by_role("button", name="Cancel", exact=True, include_hidden=True)).to_be_hidden()
                     record = {"case": label, "state": expected, "visible": result.inner_text()}
                     cases.append(record)
                     print("CASE", json.dumps(record), flush=True)
@@ -156,6 +158,23 @@ def main():
                 page.screenshot(path=str(output / "narrow.png"))
                 # The actual narrow-viewport button and endpoint must still work.
                 test("flux3_text_encoder", alt, "pass", "alternative at narrow viewport")
+                # Cancel a genuine multi-gigabyte verification through the real
+                # button and endpoint, then prove the same selection is reusable.
+                button = row.get_by_role("button", name="Test model", exact=True)
+                cancel = row.get_by_role("button", name="Cancel", exact=True, include_hidden=True)
+                button.click()
+                expect(cancel).to_be_visible(timeout=10000)
+                with page.expect_response(lambda r: r.url.endswith("/api/models/verify/cancel")
+                                          and r.request.method == "POST") as stopped:
+                    cancel.click()
+                assert stopped.value.ok and stopped.value.json()["ok"]
+                expect(row.locator(".mp-model-meta [data-result]")).to_have_attribute(
+                    "data-result", "cancelled", timeout=150000)
+                expect(cancel).to_be_hidden()
+                expect(button).to_be_enabled()
+                cases.append({"case": "cancel active verification", "state": "cancelled"})
+                print("CASE", json.dumps(cases[-1]), flush=True)
+                test("flux3_text_encoder", alt, "pass", "retest after cancellation")
                 assert not errors, errors
                 browser.close()
             (output / "results.json").write_text(json.dumps({"models": manifest, "cases": cases,
