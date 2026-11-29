@@ -40,6 +40,21 @@ def resolve(w, roots, own):
     return model_sources.resolve_weight(w, roots, own, fetch_models._valid_safetensors, 819)
 
 
+def test_discovery_never_links_a_file_its_signature_proves_is_another_model(tmp_path):
+    w = weight(name="ae.safetensors", pref="demo_vae", path="vae/ae.safetensors")
+    found = safetensor(tmp_path / "ComfyUI" / "models" / "vae" / w.filename)       # its tensor is [512]
+    own = safetensor(tmp_path / "downloads" / w.filename)
+    prefs = {"model_search_roots": [str(tmp_path / "ComfyUI")]}
+    w.signature = ("tensor", (256,))
+    assert fetch_models.find_weight(w, str(tmp_path / "downloads"), prefs) is None
+    w.signature = ("tensor", (512,))
+    assert fetch_models.find_weight(w, str(tmp_path / "downloads"), prefs) == str(found)
+    prefs = {}
+    assert fetch_models.find_weight(w, str(tmp_path / "downloads"), prefs) == str(own)
+    w.signature = ("tensor", (256,))
+    assert fetch_models.find_weight(w, str(tmp_path / "downloads"), prefs) is None
+
+
 def test_explicit_community_choice_is_never_replaced(tmp_path):
     w = weight(gated=True)
     custom = tmp_path / "personal.safetensors"
@@ -231,3 +246,33 @@ def test_fetch_never_overwrites_manual_path_saved_while_downloading(tmp_path, mo
     monkeypatch.setattr(fetch_models, "fetch_weight", intervening_download)
     assert fetch_models.fetch(["demo"], repo_dir=str(tmp_path), log=lambda _: None)
     assert fetch_models._load_prefs(str(prefs_file))[w.pref_key] == str(tmp_path / "manual.safetensors")
+
+
+def test_conversion_source_is_not_a_discovered_installation(tmp_path, monkeypatch):
+    w = weight("converted.safetensors", path="checkpoints/source.safetensors",
+               local_name="converted.safetensors")
+    w.convert = "example:convert"
+    root = tmp_path / "library"
+    source = safetensor(root / w.path_in_repo)
+    # Even a structurally valid source is not the converted artifact.
+    def unexpected_cache(*args, **kwargs):
+        pytest.fail("conversion input must not be reused as installed weight")
+    monkeypatch.setattr(model_sources, "try_to_load_from_cache", unexpected_cache)
+    assert resolve(w, [str(root)], root) is None
+    installed = safetensor(root / w.filename)
+    assert resolve(w, [str(root)], root) == str(installed)
+    # The user's explicitly selected source remains authoritative.
+    assert fetch_models.find_weight(w, str(root), {w.pref_key: str(source)}) == str(source)
+
+
+def test_hugging_face_cache_honours_catalog_revision(tmp_path, monkeypatch):
+    w = weight()
+    w.revision = "a" * 40
+    cached = safetensor(tmp_path / "hub" / w.filename)
+    calls = []
+    def lookup(repo, filename, *, revision):
+        calls.append((repo, filename, revision))
+        return str(cached)
+    monkeypatch.setattr(model_sources, "try_to_load_from_cache", lookup)
+    assert resolve(w, [], tmp_path / "downloads") == str(cached)
+    assert calls == [(w.repo, w.path_in_repo, w.revision)]

@@ -27,7 +27,7 @@ import torch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif"}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif", ".avif"}   # as the Captions tab (web/captions.py)
 VIDEO_EXTENSIONS = {".mp4"}
 
 
@@ -81,6 +81,40 @@ def picture(path: str):
     return flatten(_open_training_frame(path))
 
 
+# a clip seen as several frames (#351): said before the Captions tab's instruction, so the caption covers what happens
+CLIP_FRAMES_RULE = ("These {n} pictures are frames from one video clip, in order from its start to its end. Write one "
+                    "caption for the whole clip: describe what is in it and how it looks, and what happens over it - "
+                    "the movement, the actions and what changes. Don't describe the frames one by one.")
+
+
+def clip_frames(path: str, n: int):
+    """n frames spread evenly through a clip (the middle of each nth of it), upright and RGB; fewer when the clip has
+    fewer frames."""
+    from PIL import Image
+    from fizgig.utils.image import flatten
+    frames = []
+    try:
+        import cv2
+        cap = cv2.VideoCapture(path)
+        try:
+            total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            for i in sorted({min(total - 1, int((k + 0.5) * total / n)) for k in range(n)}) if total > 0 else []:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, i)
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    frames.append(Image.fromarray(frame[:, :, ::-1]))
+        finally:
+            cap.release()
+    except Exception:
+        frames = []
+    if not frames:
+        from fizgig.minimax.clip import read_frames
+        allf = read_frames(path)
+        frames = [Image.fromarray(allf[i]) for i in sorted({min(len(allf) - 1, int((k + 0.5) * len(allf) / n))
+                                                             for k in range(n)})]
+    return [flatten(f) for f in frames]
+
+
 def _load_image_list(list_file: str) -> list[str]:
     out: list[str] = []
     with open(list_file, encoding="utf-8") as f:
@@ -91,14 +125,42 @@ def _load_image_list(list_file: str) -> list[str]:
     return out
 
 
-def _write_caption(path: str, caption: str, ext: str = ".txt") -> None:
-    with open(os.path.splitext(path)[0] + (ext or ".txt"), "w", encoding="utf-8") as f:
+def _write_caption(path: str, caption: str, ext: str = ".txt", add_line: bool = False,
+                   first_line: bool = False) -> None:
+    """Write a picture's caption file; add_line (Several captions per picture): keep what it says and add the caption
+    on a line of its own (not when that line is already there); first_line: replace its first line, keep the rest."""
+    p = os.path.splitext(path)[0] + (ext or ".txt")
+    lines = []
+    if (first_line or add_line) and os.path.exists(p):
+        # read as training reads it (a UTF-16 or Windows-1252 file too), so the lines kept are written back intact
+        from fizgig.dataset.image_dataset import decode_caption
+        with open(p, "rb") as f:
+            lines = [ln.strip() for ln in decode_caption(f.read(), p).splitlines() if ln.strip()]
+    if first_line and not add_line and os.path.exists(p):
+        caption = "\n".join([caption] + lines[1:])
+    elif add_line and os.path.exists(p):
+        if caption.strip() in lines:
+            return
+        caption = "\n".join(lines + [caption])
+    with open(p, "w", encoding="utf-8") as f:
         f.write(caption)
 
 
 class CaptionState:
     def __init__(self, desc, captioner, include_video: bool):
         self.desc, self.captioner, self.include_video = desc, captioner, include_video
+
+
+def _download_first(desc, files) -> None:
+    """A captioner not on this machine yet is downloaded before it loads, saying so (#366): the page shows
+    "Downloading ..." and then "Loading ... into memory", not one message for both."""
+    from fizgig import captioners
+    try:
+        from huggingface_hub import snapshot_download
+        snapshot_download(files["repo"], revision=files["revision"], local_files_only=True)
+    except Exception:
+        print(f"INFO: Downloading {desc.label} (the first time only)...", flush=True)
+        captioners.captioner_class(desc).fetch(desc, files)
 
 
 def _load_state_from_config(config: dict, device: str) -> CaptionState:
@@ -113,6 +175,8 @@ def _load_state_from_config(config: dict, device: str) -> CaptionState:
         files = {"path": (config.get("files") or {}).get("path") or ""}
         if not files["path"]:
             raise ValueError(f"{desc.label} needs its model file")
+    if isinstance(desc.files, captioners.HFRepo):
+        _download_first(desc, files)
     free = None
     if device == "cuda" and desc.precisions:
         free = torch.cuda.mem_get_info()[0] / 2 ** 30
@@ -141,9 +205,20 @@ def request_for(desc, job: dict):
 
 
 def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
-    """One file's caption as Fizgig writes it (the captioner's result finished, the trigger word first), or ""."""
+    """One file's caption as Fizgig writes it (the captioner's result finished, the trigger word first), or "".
+    A clip, with job["clip_frames"] above 1 and a captioner that takes several frames: that many frames from through
+    it, with the instruction told they are one clip (#351)."""
     from fizgig import captioners
-    text = captioners.finish(state.captioner.caption(picture(path), request),
+    n = min(int(job.get("clip_frames") or 1), int(getattr(state.desc, "frames", 1) or 1))
+    seen = picture(path)
+    if n > 1 and os.path.splitext(path)[1].lower() in VIDEO_EXTENSIONS:
+        frames = clip_frames(path, n)
+        if len(frames) > 1:
+            from dataclasses import replace
+            seen = frames
+            request = replace(request, instruction=CLIP_FRAMES_RULE.format(n=len(frames)) + "\n\n" +
+                              (request.instruction or ""))
+    text = captioners.finish(state.captioner.caption(seen, request),
                              threshold=float(job.get("threshold") or 0.35), leave_out=job.get("leave_out") or (),
                              underscores=bool(job.get("underscores")))
     # Replace words in the generated caption only, never in the user's trigger.
@@ -181,7 +256,8 @@ def _run_job(state: CaptionState, job: dict) -> bool:
             if not caption:
                 print(f"FAIL: {base} (empty caption)", flush=True)
                 continue
-            _write_caption(path, caption, job.get("caption_ext") or ".txt")
+            _write_caption(path, caption, job.get("caption_ext") or ".txt", bool(job.get("add_line")),
+                           bool(job.get("first_line")))
             print(f"OK: {base}", flush=True)
         except Exception as exc:
             print(f"FAIL: {base} ({exc})", flush=True)

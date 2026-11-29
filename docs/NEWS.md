@@ -1,5 +1,185 @@
 # Fizgig news
 
+## 28 Nov 2026: Style presets that learn the style, and CAME is back
+
+**Style presets now learn the style.** Most models' Style preset trains on CAME at a fixed 5e-5. On an 8-picture papercut set, MOSS-Image's old Style preset learned no style in 50 epochs; CAME had it by epoch 20, and it learned the style on MOSS-Image, Anima, Qwen Image 2.1, Flux 3, Krea 2, Z-Image Turbo and both MiniMax H3 models. SDXL gets a Style preset of its own.
+
+**CAME is back.** It's in Optimizer Type for every model, with Adafactor's small memory use, and Fizgig carries its own copy, so there's nothing extra to install. Thanks to @sam00778 for asking.
+
+[Fizgig v9.9.0 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.0)
+
+## 27 Nov 2026: The loss watch on the Captions tab, and Find duplicate pictures
+
+**See what the loss watch thinks, where you edit captions.** Each caption card shows its picture's verdict (stuck, learning, easy...) as a small pill, a new filter shows one group at a time, and a caption you save during a run trains from the next epoch.
+
+**Find duplicate pictures.** A new Image Prep card finds copies, resized versions and near-identical frames, so no picture trains twice as often as it should. You choose what goes; nothing is deleted.
+
+**Thanks to @Murf-Code:** every saved LoRA now carries its training recipe in its metadata, Krea 2's text cache is about a quarter of the size, Fibo 2's block swap crash is fixed, and the sidebar's groups fold away.
+
+[Fizgig v9.8.9 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.9)
+
+## 26 Nov 2026: Auto-recaption corrects your caption, and Royale renders your starred epochs
+
+**Auto-recaption keeps your words.** Its first try on a stuck picture now corrects the caption you wrote, changing only what the picture doesn't show, instead of starting over. Your old caption is kept and one click puts it back.
+
+**Starred epochs and clip captions.** LoRA Royale renders the epochs you starred in the Samples gallery, in the crossfade and the comparison sheet. For clip models, Qwen3-VL can caption from 4 or 8 frames of each clip, so it sees what happens over it.
+
+**Smaller Studio saves, and fixes.** An Epochs of this run mix saves at one file's rank instead of every file's added together (4.5 GB down to one LoRA's size). Continue picks up captions edited between runs, and each Studio pane says when it's rendering.
+
+[Fizgig v9.8.8 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.8)
+
+## 25 Nov 2026: LoRA Isolation without split backgrounds, and faster Krea 2 block swap
+
+**LoRA Isolation keeps two subjects in one scene.** The side-by-side pictures it trains on no longer teach a background split down the middle: the stranger's half is masked and their captions say what they are. Nothing to set up; your side-by-sides rebuild on the next run.
+
+**Faster Krea 2 block swap, and a new Preferences card.** Faster block swap (send-only) copies each swapped block to the card and never back: 1.5x on an RTX 5090 at the same VRAM, off by default. It lives in the new **Speed-ups for your graphics card**, with every per-card setting for NVIDIA or AMD in one place.
+
+**AMD memory, drag and drop, and fixes.** On AMD, previews and caching take far less memory. Drop files on any box with an Upload button; block swap no longer slows down through a run; and when the app window can't start, Fizgig opens in the browser at once and says why.
+
+[Fizgig v9.8.7 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.7)
+
+## 23 Nov 2026: MiniMax H3 Image reference Strength and Speed boost
+
+**More control over H3 Image.** Studio's reference Strength now works on MiniMax H3 Image, from 1 (the picture as it is) down to 0 (left out). Speed boost On renders the first steps at half size, on the Samples tab and in Studio.
+
+**Edit references keep their shape, and a security update.** Studio and LoRA Royale use an edit model's reference picture whole, at the Reference MP, instead of cropping it to the render. Pillow 13.0.0 fixes a slow-PNG security issue, and the Captions tab opens PNG folders much faster.
+
+[Fizgig v9.8.6 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.6)
+
+## 22 Nov 2026: Studio swaps LoRAs for the queue and other tabs too
+
+**Fewer reloads in Studio.** A queued job that differs only by its primary LoRA swaps it on the loaded model, and your next Render swaps yours back in a second or so. A second Studio tab that loads over the first now says so, and the first tab's Render loads its own setup again.
+
+**Windows AMD fix.** Launch Fizgig AMD.bat points MIOpen at `_rocm_sdk_devel\bin` again, where the Windows ROCm wheels keep its database; 9.8.4 had left it unset. `FIZGIG_MIOPEN=0` turns MIOpen off for convolutions, for testing.
+
+[Fizgig v9.8.5 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.5)
+
+## 22 Nov 2026: Studio switches LoRAs in a second
+
+**Another primary LoRA without a reload.** Choose another primary in Studio and press Render: it goes on the model already loaded in a second or so, where the whole model used to load again (minutes on a large model such as MOSS-Image).
+
+**AMD and GGUF fixes.** Both AMD launchers now point MIOpen at its packaged kernel database, and a GGUF file in a model slot is refused from its first bytes instead of being read in full.
+
+[Fizgig v9.8.4 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.4)
+
+## 21 Nov 2026: Frankenstein mode: blend MiniMax H3 Image with H3 video
+
+**Frankenstein mode, an experiment.** Studio's new Studio mode blends MiniMax H3 Image with H3 video block by block, to explore what H3 video's sense of motion does for H3 Image's stills. ✨Motion is a good starting point; there's a lot more to find, and it's here for now, not for good. A blend you like saves as a new H3 Image base file.
+
+**H3 Image in Studio on 16 GB, and Flux 3 at bf16 on 16 GB.** Studio streams H3 Image from system RAM when it can't fit, and a text encoder's memory is now freed as soon as it's unloaded. Also block swap fixes, AMD previews for five models (#383), and queueing several runs in a row (#386).
+
+[Fizgig v9.8.3 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.3)
+
+## 19 Nov 2026: MiniMax H3 Image fine-tuning, and Studio as a generator
+
+**MiniMax H3 Image fine-tunes.** Fine-tune is now a kind of training for MiniMax H3 Image, with a built-in 5e-5 preset: the whole model trains, with Fizgig's training adapter on, and saves a full H3 Image file that Studio and ComfyUI load as the base. It trains on cards down to 24 GB.
+
+**Studio without a LoRA.** Leave the primary empty and Studio renders the base model on its own, any model, with the queue and Save as usual; Unload primary takes a LoRA out without reloading. On H3 Image, Studio's sizes now go up to 12288, ultrawide 7680-wide renders included.
+
+[Fizgig v9.8.2 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.2)
+
+## 19 Nov 2026: Studio's own queue and outputs folder
+
+**Studio has its own queue.** While a render is going, **Add to queue** lines up the next exactly as Studio is set (another model or LoRA too), and each job is saved when it finishes; the queue bar above the preview keeps the finished ones with links to their files. Leaving Studio or starting a training run pauses it, and a training run never cuts a Studio render short: it waits and starts when the render is done.
+
+**Studio saves into a folder, and renders only what you look at.** Save original / Save tweaked write straight into `Studio_Outputs` (images, videos, songs) with no Save window, and **Save every render** saves each one by itself. The arrows between Baseline and Tweaked hide either pane, and a hidden pane isn't rendered, which halves an H3 clip's render.
+
+**First and Last frame for H3 previews.** The Samples tab takes a picture for each clip preview to start and end on, so an image-to-video LoRA's previews show what it does. On the Reference base the same rows are the previews' reference pictures, `<Picture 1>` and `<Picture 2>`. A previews helper now sends back whole clips with sound, not their middle frame.
+
+**Leaner Krea 2 on AMD.** INT8 fast inference is off by default on AMD cards, where the stored fp8 file is about twice as fast, and Krea 2's text encoder frees its memory without a 5 GB copy into RAM on every card.
+
+[Fizgig v9.8.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.1)
+
+## 19 Nov 2026: MiniMax H3 Turbo previews keep their steps
+
+**A fix for MiniMax H3 previews.** Changing a Samples-tab setting while an H3 run trained sent the plain Steps box (20) to the run instead of the Turbo preview steps, so its Turbo previews came out with artefacts. They now keep your Turbo steps and strength, and Resume takes them too.
+
+[Fizgig v9.8.0 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.8.0)
+
+## 18 Nov 2026: MiniMax H3 Studio twice as fast, long clips in pieces, Continue and Loop back
+
+**Faster H3 Studio.** On the int8 base, Studio renders through the int8 kernel ComfyUI uses, with each LoRA added in one pass: a 5-second 512 × 512 clip's six steps went from 24.9 s to 11.2 s on a 5090. The int8 video VAE now works and is the default download.
+
+**Longer clips.** In pieces makes a clip of any length as 5.2-second pieces that carry on from each other, in one piece's memory, and a prompt line starting with a time changes the prompt from there. Continue adds a new clip on the end of the one you rendered; Loop back adds one that comes back round to its first frame.
+
+**Also:** Cancel in Studio, an Aspect list and a Width/Height swap, the big caption view edited a line at a time with Join lines, and a fix for LoRAs that failed in Studio with a dtype error.
+
+[Fizgig v9.7.9 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.9)
+
+## 18 Nov 2026: Download a dataset onto a pod, caption jobs in the queue, and every preview setting in one place
+
+**Download a training folder onto a pod.** On a pod, the Start tab downloads a dataset straight from a Hugging Face, Google Drive or zip link, checks the disk first, unpacks it and carries on after a stop, so a big dataset no longer goes up from your home connection.
+
+**Caption jobs in the queue.** The Captions tab's Add to queue lines up an AI caption job before the run that trains on the captions, and the job pill shows its settings to change and save, like a queued run. The Samples gallery lists every setting the previews render with, ready to copy into ComfyUI.
+
+**AMD.** Krea 2 previews fit 16 and 24 GB AMD cards at high resolutions, and expandable memory segments, which corrupt memory on Radeon cards with current ROCm, now stay off there.
+
+[Fizgig v9.7.8 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.8)
+
+## 17 Nov 2026: Repeats from folder names, and several captions per picture
+
+**Repeats from folder names.** With Also train on its sub-folders ticked, **Repeats from folder names** reads `10_Laffey_base` as ten times an epoch, the naming kohya's sd-scripts and OneTrainer use, with a table of each folder's share and the Max Epochs that keeps the run as long.
+
+**Several captions per picture.** A caption file can hold several captions, one per line, and each time a picture trains one is picked at random. The Captions tab shows them a line at a time, and Add as another line builds tag-plus-sentence files.
+
+**Fixes.** Resume at a new size works with Enable Cache unticked, and a helper on a 16 GB card renders MiniMax H3 previews instead of running out of memory.
+
+[Fizgig v9.7.7 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.7)
+
+## 17 Nov 2026: LoRA Isolation learns on MiniMax H3 video, Royale renders part of a run, and Gizmo's crop box follows the mouse
+
+**LoRA Isolation with Automagic.** Fizgig LoRA Isolation and Leave the rest of the model alone learned nothing with Automagic (every MiniMax H3 and H3 Image preset). Such a run now trains with AdamW, at the Learning Rate box's rate or Adaptive LR's.
+
+**LoRA Royale renders part of a run.** **Epochs from ... to ...** renders the stretch around an epoch you liked, and a finished run's folder lists its epochs again.
+
+**Gizmo's crop box follows the mouse.** It is drawn from the corner you press, moved by dragging inside it and resized by its corners and sides. Whole frame keeps the full picture of a video with non-square pixels.
+
+**Smaller things.** Photos with a colour profile train as they look, captioning models can be stopped while they load, Krea 2 decodes with about 2 GB less VRAM, and Leave the rest of the model alone can be told what your subject is.
+
+[Fizgig v9.7.6 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.6)
+
+## 16 Nov 2026: MiniMax H3 at int8 on any pruned file, and H3 Image on 12 GB cards
+
+**int8 on any pruned H3 file.** A pruned bf16 or fp8 MiniMax H3 or H3 Image file, Comfy-Org's or a fine-tune or merge saved that way, is converted to int8 as it loads, so Auto trains it at int8 instead of stopping at load. H3's pruned bf16 file converts to Comfy-Org's int8 file value for value. The full unpruned checkpoint stays 4-bit.
+
+**H3 Image on 12 GB cards.** Auto swaps blocks for H3 Image's 4-bit base on a small card (15 at 0.25 MP on 12 GB), instead of a plan that spilled into system memory on Windows at about 40 s a step.
+
+**AMD and more.** The Linux AMD installer finds libnuma on Arch and CachyOS, the Training tab no longer loads optimizer libraries to list them, and the pod guide shows how to download a very big dataset straight onto the pod.
+
+[Fizgig v9.7.5 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.5)
+
+## 15 Nov 2026: Gizmo's crop box reworked, AMD fixes, and Automagic v4's real rate
+
+**Gizmo's crop box.** Drag from any corner in any direction; a locked shape grows smoothly instead of jumping; the box reaches every edge of the frame. Move it by dragging inside, type its position and size, place it with the arrows or **Largest**, and keep **Saved boxes**.
+
+**AMD.** A PC with built-in graphics as well as an AMD card now trains on the card (it stopped with "invalid kernel file" before), and `Launch Fizgig AMD.bat check` gives a diagnostic to paste into an issue. Krea 2 LoKR runs at 0.5 MP fit 16 GB AMD cards better: on Linux through expandable memory segments, and on Windows a run that only just fits warns to turn EMA off.
+
+**Automagic v4's real rate.** The run card, the loss chart and the log show the rate Automagic v4 really moves the weights at, not its flat 2.5e-4 cap.
+
+**Smaller things.** Resume Training catches a folder mix-up before the run starts, Image Prep skips face close-ups when the face is under 400 px wide, and Continue on a finished run says it keeps your checkpoints.
+
+[Fizgig v9.7.4 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.4)
+
+## 15 Nov 2026: cleaner H3 Image pictures with LCM, and Stop for a paused run
+
+**H3 Image renders with LCM.** MiniMax H3 Image has a **Sampler** choice on the Samples tab and, separately, in Studio. The new default, **LCM, noise 1.1 → 0.9**, gives much cleaner skin, hands and faces than Euler on text-to-image, the epoch 0 previews included, in the same 6 steps. Euler is still there, and the ⓘ beside it gives the ComfyUI settings for each, so your LoRA renders the same way there. The recipe comes from u/Obvious-Bad7548 on r/StableDiffusion.
+
+**Bigger pictures and a clearer schedule.** H3 Image previews go up to 3072 and 4096, Studio starts at 1280, and Likeness optimization has an ⓘ explaining its schedule, with rows worded like MOSS-Image's Clean-end share.
+
+**Stop a paused run.** While a run is paused, **Stop paused run** ends the pause so the queue can start; **Continue** on its card carries it on later.
+
+[Fizgig v9.7.3 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.3)
+
+## 15 Nov 2026: a regularisation set for LoRAs, AMD fixes, and Gizmo prepares a whole folder
+
+**Train a LoRA against a regularisation dataset.** The Subjects card has a new fold: a folder of captioned pictures of the class you're training, so the LoRA bleeds less into everything else. In our testing DOP and Fizgig LoRA Isolation still do better for most people, so start there; a regularisation set is for the cases that need it.
+
+**Gizmo prepares a whole folder of videos.** **Prepare a folder…** on the video tab makes every video in a folder trainable in one go, into a new folder: 24 fps at real speed, a size and length H3 takes, 32 kHz sound, captions brought along. **Longest clip** keeps clips to what your card trains (56 frames on 16 GB). Clips with 48 kHz or mono sound now train as they are.
+
+**AMD:** Krea 2 renders above 512 px and LoKR training are fixed, a PC with built-in graphics trains on the graphics card, the Linux installer works again, and RX 9070 cards can try SageAttention for Krea 2. **ACE-Step** caches long songs without running out of memory, a helper GPU renders MOSS-Image's SFT previews, and Runs & outputs can purge old runs in one go.
+
+[Fizgig v9.7.2 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.7.2)
+
 ## 14 Nov 2026: every job keeps its own view
 
 **Switch between the run that's training, the runs in your queue and what you're setting up, without losing your place.** A pill at the top right (bottom right on a phone) always says what the tabs are showing: a job's name, or **not yet queued**. Press it and pick another, and the Start, Image Prep, Captions, Samples and Training tabs all change to that job's training folder, captions, masks, sample prompts, settings and previews. The run training now is there to look at, with its Samples tab still changeable; a queued run can be changed and saved back; a paused run takes what you change before Resume. **Set up a new run with these settings** copies the job on show into a new setup named with `_2`, and **Back to the normal view** gives you a clean start.
@@ -48,7 +228,7 @@ If training on Windows with an NVIDIA card is suddenly several times slower, esp
 
 **A new model: MiniMax H3 Image**, MiniMax's picture model from the H3 family: text-to-image and edits with up to 16 reference pictures, in 6 steps with no CFG. Train LoRAs, LoKRs, edit LoRAs from before/after pairs and slider LoRAs from photo pairs. Fizgig's training adapter is on by default: without it people came out as caricatures, with it the same dataset gave photographic skin and a clear likeness. The presets train on Automagic v3 with 40% of training on the nearly finished picture (Clean-end share). It runs in about 23 GB with int8, 13 GB in 4-bit. Press **Download models for me** in Preferences.
 
-**Out-of-memory recovery, for every model.** A run that runs out of GPU memory or system RAM carries on by itself where it can, up to three times: from its newest save, then a step lighter. A failed run no longer holds the queue; the next one starts. From @Murf-Code's Fizgig Advanced.
+**Out-of-memory recovery, for every model.** A run that runs out of GPU memory or system RAM carries on by itself where it can, up to three times: from its newest save, then a step lighter. A failed run no longer holds the queue; the next one starts. Thanks to @Murf-Code.
 
 **AMD installs use AMD's stable PyTorch** (torch 2.14.0 for ROCm 10.1) instead of the nightlies. Thanks @scryptio (#319).
 
@@ -74,7 +254,7 @@ Update Fizgig on your computers; your pods follow. [Fizgig v9.5.0 release notes]
 
 **Studio draws heatmaps over its preview, for any LoRA it can load,** including ones you didn't train. Pick a map under the preview: **Where the LoRA acts** (as you've set it, against no LoRA), **What your tweaks change** (move a slider and see where it acts), **Trigger word** (where its attention goes, which on a made-up word often includes any lettering in the picture), and **Blocks** (where each group of the LoRA's blocks acts: on MOSS-Image the Identity group lights up the face, the last blocks edges and texture everywhere). It turns the Profiler's numbers into a picture, and shows which slider to pull down when a LoRA reaches into the background or clothes.
 
-**Two new themes** from @Murf-Code's Fizgig Advanced: Cosmic Pigeon and Deep Space, under Preferences → Theme.
+**Two new themes** from @Murf-Code: Cosmic Pigeon and Deep Space, under Preferences → Theme.
 
 Update Fizgig on your computers; your pods follow. [Studio guide: Maps](https://github.com/shootthesound/Fizgig/blob/master/docs/STUDIO.md#maps) · [Fizgig v9.4.0 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.4.0)
 

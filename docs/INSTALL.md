@@ -23,7 +23,7 @@ Fizgig ships as a ready-made cloud image: the whole app in a browser tab, not a 
 - **Disk** — ~10 GB for the venv, plus ~40 GB for model files.
 - **Full fine-tuning** (experimental, every model; Flux 3 Image Klein, Krea 2 and MiniMax H3 in the guides) — see [Full fine-tuning](#full-fine-tuning).
 - **Visual Studio Build Tools** (Windows only) — for InsightFace and the torch.compile speedup: **[aka.ms/vs/17/release/vs_BuildTools.exe](https://aka.ms/vs/17/release/vs_BuildTools.exe)**, tick **"Desktop development with C++"**. Without it everything works except the compile speedup.
-- **Microsoft Edge WebView2 Runtime** (Windows 10) — Fizgig's app window runs on it. Windows 11 has it built in, but it isn't always installed on Windows 10. If the window opens white, install it from **[developer.microsoft.com/microsoft-edge/webview2](https://developer.microsoft.com/microsoft-edge/webview2/)** (the **Evergreen Bootstrapper**). Without it, Fizgig opens in your browser instead.
+- **Microsoft Edge WebView2 Runtime** (Windows 10) — Fizgig's app window runs on it. Windows 11 has it built in, but it isn't always installed on Windows 10. If the window opens white, install it from **[developer.microsoft.com/microsoft-edge/webview2](https://developer.microsoft.com/microsoft-edge/webview2/)** (the **Evergreen Bootstrapper**). Without it, or if it's broken, Fizgig opens in your browser instead (the app's log says why); closing the browser then closes Fizgig, once any run that's training has finished. If reinstalling WebView2 doesn't bring the window back, uninstall it first, then install it again.
 
 ### System RAM
 
@@ -111,6 +111,21 @@ ROCM_CHANNEL=nightly ./install_fizgig_rocm.sh
 ```
 
 The installer then adds shared deps from `requirements.txt` (filtered) and `bitsandbytes>=0.50.0` for ROCm.
+
+On **RX 9070 / RX 9070 XT (`gfx1201`)**, it optionally builds
+[SageAttention-RDNA4](https://github.com/IxMxAMAR/SageAttention-RDNA4/) at pinned commit
+`068036781b2061d4ee89277b52749165e3f7a887` in `user_data/src/SageAttention-RDNA4`.
+It uses Fizgig's `venv/bin/python -m pip install . --no-build-isolation --no-deps`,
+with `ROCM_HOME=/opt/rocm/core`, `HIP_PATH=/opt/rocm/core`,
+`PYTORCH_ROCM_ARCH=gfx1201` and `MAX_JOBS=$(nproc)`. Set `ROCM_HOME` to use another
+toolkit location, or `MAX_JOBS` to lower compile parallelism. Before building, the
+clone's `setup.py` Python requirement is widened to `>=3.12,<3.15`.
+A failed clone, build or import check prints a warning and installation continues,
+including `ensure_face_models()` for the face finder and AdaFace. The ROCm pin,
+bitsandbytes, GPU kernel and VRAM monitor checks are retained. Other architectures
+skip this optional build. Once installed, enable **Force SageAttention for Krea 2
+image generation** under **Preferences → Speed-ups for your graphics card** (AMD); leave it off if
+the optional build failed.
 
 Linux ROCm cache scripts import `fizgig.rocm.cache_exit` only when `FIZGIG_GPU_BACKEND=rocm` (set by `launch_fizgig_amd.sh`); NVIDIA and other platforms call `main()` directly. Opt out with `FIZGIG_ROCM_NO_FAST_EXIT=1 ./launch_fizgig_amd.sh`.
 

@@ -58,6 +58,8 @@ class Weight:
         self.switch_from = ""                    # picked over that build: a pref on it moves to this one
         self.same_as = ""                        # another family's pref for the same file (ModelFile.same_as)
         self.signature = ()                      # (tensor, shape) only the right file has (ModelFile.signature)
+        self.revision = None                     # the repo\'s commit (ModelFile.revision); None = main
+        self.convert = ""                        # "module:function" making the saved file (ModelFile.convert)
 
 
 # The Captions tab captions ANY dataset with the Krea 2 Qwen3-VL text encoder — it follows an
@@ -99,8 +101,8 @@ FAMILIES = {
                "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", 15.7,
                "Qwen3-VL-32B text encoder (nvfp4 — the compact ComfyUI file)"),
         Weight("minimax_vae", "Comfy-Org/MiniMax-H3",
-               "vae/minimax_h3_video_vae_fp16.safetensors", 4.9,
-               "Video VAE — caching + preview decode"),
+               "vae/minimax_h3_video_vae_int8_convrot.safetensors", 2.8,
+               "Video VAE (int8 decoder) — caching + preview decode"),
         # Not behind --include-optional: 605 MB against this family's 47 GB is nothing, and a
         # user who adds video clips later would otherwise have to come back for one small file.
         Weight("minimax_audio_vae", "Comfy-Org/MiniMax-H3",
@@ -153,6 +155,8 @@ def _weight_from_file(f):
                optional=f.fetch_is_optional, gated=f.gated, local_name=f.local_name or None,
                replaces=f.replaces)
     w.same_as = f.same_as
+    w.signature = tuple(f.signature)
+    w.revision, w.convert = f.revision or None, f.convert
     if f.alt_repo and f.alt_path:
         w.alt = Weight(f.pref_key, f.alt_repo, f.alt_path, f.alt_size_gb or f.size_gb,
                        f"{f.label} — {f.alt_label or (f.fetch_choice[1] if f.fetch_choice else 'alternate')}",
@@ -163,7 +167,7 @@ def _weight_from_file(f):
 
 def _described_families():
     """Families added through the standard layer (fizgig.families): their download lists come from their
-    descriptions (model_files), never from a hand-written list here. Not part of --all (opt-in)."""
+    descriptions (model_files), never from a hand-written list here."""
     try:
         sys.path.insert(0, os.path.join(REPO_DIR, "src"))
         from fizgig.families.registry import FAMILIES as _REG
@@ -322,7 +326,7 @@ def _remote_size(w, token):
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         md = get_hf_file_metadata(
-            hf_hub_url(repo_id=w.repo, filename=w.path_in_repo),
+            hf_hub_url(repo_id=w.repo, filename=w.path_in_repo, revision=getattr(w, "revision", None)),
             token=token or os.environ.get("HF_TOKEN") or None)
         return md.size or None
     except Exception:
@@ -344,7 +348,7 @@ def _download_with_progress(w, models_dir, token, log):
     def run():
         try:
             held["path"] = hf_public.download(
-                repo_id=w.repo, filename=w.path_in_repo, local_dir=models_dir,
+                repo_id=w.repo, filename=w.path_in_repo, local_dir=models_dir, revision=getattr(w, "revision", None),
                 token=token or os.environ.get("HF_TOKEN") or None, log=log)
         except BaseException as e:      # re-raised on the calling thread below
             held["err"] = e
@@ -527,6 +531,7 @@ def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, sca
         else:
             from fizgig.utils import hf_public
             got = hf_public.download(repo_id=w.repo, filename=w.path_in_repo, local_dir=download_parent,
+                                     revision=getattr(w, "revision", None),
                                      token=token or os.environ.get("HF_TOKEN") or None, log=log)
     except Exception as e:
         name = type(e).__name__
@@ -541,21 +546,40 @@ def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, sca
             log(f"  [fail] {w.filename}: {name}: {e}")
         return False
 
-    # Validate the downloaded artifact before moving it into another application's library.
+    # The canonical catalog may request conversion of a non-safetensors source.
+    # Validate the finished artifact before publishing it into a shared model library.
     got = os.path.abspath(got)
-    if not _valid_safetensors(got, min_bytes):
-        log(f"  [fail] {w.filename} downloaded but failed verification — leaving it for a re-run")
-        return False
-    if os.path.normcase(got) != os.path.normcase(dest):
+    if getattr(w, "convert", "") and os.path.normcase(got) != os.path.normcase(dest):
+        import importlib
+        import tempfile
+        mod, fn = w.convert.split(":")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.replace(got, dest)
-        d = os.path.dirname(got)
-        while os.path.normcase(d) != os.path.normcase(download_parent):
-            try:
-                os.rmdir(d)
-            except OSError:
-                break
-            d = os.path.dirname(d)
+        try:
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(dest)) as staging:
+                converted = os.path.join(staging, w.filename)
+                log(f"  [conv] {os.path.basename(got)} -> {w.filename}")
+                getattr(importlib.import_module(mod), fn)(got, converted)
+                if not _valid_safetensors(converted, min_bytes) or is_other_file(converted, w.signature):
+                    raise ValueError("converted model failed verification")
+                os.replace(converted, dest)
+            os.remove(got)
+        except Exception as e:
+            log(f"  [fail] {w.filename}: {type(e).__name__}: {e}")
+            return False
+    else:
+        if not _valid_safetensors(got, min_bytes) or is_other_file(got, w.signature):
+            log(f"  [fail] {w.filename} downloaded but failed verification — leaving it for a re-run")
+            return False
+        if os.path.normcase(got) != os.path.normcase(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.replace(got, dest)
+    d = os.path.dirname(got)
+    while os.path.normcase(d) != os.path.normcase(download_parent):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
 
     prefs[w.pref_key] = dest
     log(f"  [done] {w.filename}")
@@ -725,7 +749,8 @@ def main():
         description="Download Fizgig's model files and write them into Preferences.")
     p.add_argument("--family", action="append", choices=["klein", "minimax", "tools", *DESCRIBED],
                    help="Repeatable. Krea 2 needs no HF account; Klein is gated.")
-    p.add_argument("--all", action="store_true", help="Every family, including the helper models.")
+    p.add_argument("--all", action="store_true",
+                   help="Every family in the download catalog, including the helper models.")
     p.add_argument("--include-optional", action="store_true",
                    help="Also fetch the optional files (Krea 2 Turbo DiT ~13 GB, MiniMax ref2va DiT ~21 GB, "
                         "SDXL's separate VAE, Anima's Turbo LoRA).")
@@ -752,7 +777,7 @@ def main():
         except Exception:
             pass
 
-    families = ["krea2", "klein", "minimax", "tools"] if a.all else (a.family or [])
+    families = [*FAMILIES, "tools"] if a.all else (a.family or [])
     if not families:
         p.error("pick --family krea2|klein|tools (repeatable), or --all")
 
@@ -760,6 +785,12 @@ def main():
     ok = fetch(families, models_dir=a.models_dir, token=a.token,
                include_optional=a.include_optional, dry_run=a.dry_run,
                choices=choices, prefs_file=a.prefs_file)
+    if "minimax" in families and not a.dry_run:      # H3's quick-preview decoder (taeh3) comes with its models
+        try:
+            from fizgig.minimax import taeh3
+            taeh3.fetch(os.path.abspath(a.models_dir) if a.models_dir else None, log=print)
+        except Exception as e:
+            print(f"H3 quick-preview decoder: skipped ({type(e).__name__}: {e})")
     sys.exit(0 if ok else 1)
 
 

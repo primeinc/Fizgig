@@ -34,11 +34,61 @@ def test_new_optimizers_listed():
         assert name in opts
 
 
+def test_ui_lists_installed_optimizers_without_importing_native_packages(monkeypatch, tmp_path):
+    # A package can exist even when importing its native library is expensive or
+    # broken. Building all families' forms must never execute its __init__.
+    package = tmp_path / "bitsandbytes"
+    package.mkdir()
+    marker = tmp_path / "imported"
+    (package / "__init__.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+        "raise RuntimeError('native runtime loaded')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "bitsandbytes", raising=False)
+    for desc in registry.training_families():
+        form.form(desc)
+    assert "adamw8bit" in form._optimizers()
+    assert "bitsandbytes" not in sys.modules
+    assert not marker.exists()
+
+
+def test_ui_omits_missing_dependencies_and_keeps_builtin_optimizers(monkeypatch):
+    from fizgig.training import optimizers
+    monkeypatch.setattr(optimizers.importlib.util, "find_spec", lambda name: None)
+    opts = form._optimizers()
+    assert "adamw8bit" not in opts and "adafactor" not in opts
+    assert all(name in opts for name in (*NEW, "adamw", "automagic3"))
+
+
+def test_runtime_discovery_still_probes_native_imports(monkeypatch):
+    from fizgig.training import optimizers
+    calls = []
+
+    def load(name):
+        calls.append(name)
+        if name == "bitsandbytes":
+            raise ImportError("no usable GPU binary")
+
+    monkeypatch.setattr(optimizers.importlib, "import_module", load)
+    opts = available_optimizers()
+    assert "bitsandbytes" in calls and "transformers" in calls
+    assert "adamw8bit" not in opts and "adafactor" in opts
+
+
 # presets that pick a new optimizer by decision (Peter, 6 Nov 2026 - Muon's source-matching detail)
 CHOSEN = {k: "muon" for k in ("qwen_image21", "krea2", "moss_image", "vimoo", "zimage", "zimage_base",
                                     "klein", "sdxl", "flux3", "anima", "fibo2")}
 # single presets chosen on a new optimizer (Peter, 12 Nov 2026: H3 Image Standard on Automagic v4 at its 2.5e-4 ceiling)
-PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full model)"): "automagic4"}
+PRESET_CHOSEN = {("minimax_image", "✨ MiniMax H3 Image Standard (rank 32, full model)"): "automagic4",
+                 ("minimax_image", "✨ MiniMax H3 Image Style (rank 16, 5e-5)"): "came",
+                 ("minimax", "✨ MiniMax H3 Style (LoRA 8, 5e-5)"): "came",
+                 ("moss_image", "✨ MOSS-Image Style (rank 16, 5e-5)"): "came",           # #416
+                 ("anima", "✨ Anima Style (rank 16, 5e-5)"): "came",
+                 ("qwen_image21", "✨ Qwen 2.1 Style (rank 16, 5e-5)"): "came",
+                 ("flux3", "✨ Flux 3 Style (rank 16, 5e-5)"): "came",
+                 ("krea2", "✨ Krea 2 Style (rank 16, 5e-5)"): "came",
+                 ("zimage", "✨ Z-Image Turbo Style (rank 16, 5e-5)"): "came",
+                 ("sdxl", "✨ SDXL Style (rank 16, alpha 8, 5e-5)"): "came"}
 
 
 def test_no_preset_picks_a_new_optimizer():
@@ -191,7 +241,7 @@ def test_fine_tune_with_prodigy_keeps_its_rate():
 def test_trainer_composes_step_scales_into_prodigy():
     src = open(launch.__file__.replace("launch.py", "train.py"), encoding="utf-8").read()
     assert 'optimizer.__class__.__name__ in ("Automagic3", "Automagic4")' in src
-    assert "None if global_step % 20 else" in src                # the rate logged now and then, as before
+    assert "step % 20 == 0" in src and "_rate=_log_rate(global_step)" in src   # Automagic's rate read every 20th step
 
 
 def test_lr_band_check_skips_prodigy_lora():
