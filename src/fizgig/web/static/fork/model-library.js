@@ -52,21 +52,47 @@ function mpRow(f, key, m) {
     placeholder: "No model selected", spellcheck: "false"});
   const message = el("span", {class: "mp-save-error", role: "status"});
   let pending = Promise.resolve();
+  let saveFailed = false, editing = false;
+  const selection = () => String(S.prefs[key] || "").trim();
+  const slot = f.key + "\u0000" + key;
+  const jobs = S.mpVerification ||= new Map();
+  let job = jobs.get(slot);
+  if (!job || job.selection !== raw.trim()) {
+    job = {selection: raw.trim(), running: false, result: null, paint: null};
+    jobs.set(slot, job);
+  }
   const clear = el("button", {class: "btn btn-sm", text: "Clear", disabled: !raw.trim(),
     title: "Clear the saved path. The model file stays on disk.", onclick: () => savePath("")});
   const savePath = (value) => {
     const next = String(value || "").trim();
     input.value = next; input.title = next || "No model selected";
-    clear.disabled = !next; S.prefs[key] = next;
+    clear.disabled = !next;
+    editing = true; saveFailed = false;
+    paint();
     pending = pending.then(async () => {
       try {
         await api("/api/prefs", {changes: {[key]: next}});
+        S.prefs[key] = next;
+        if (job.selection !== next) {
+          jobs.delete(slot);
+          job.paint = null;
+        }
         await mpRefresh();
-      } catch (error) { message.textContent = "Not saved: " + error.message; }
+      } catch (error) {
+        saveFailed = true;
+        message.textContent = "Not saved: " + error.message;
+      } finally {
+        editing = false;
+        paint();
+      }
     });
     return pending;
   };
-  input.addEventListener("input", () => { clear.disabled = !input.value.trim(); });
+  input.addEventListener("input", () => {
+    clear.disabled = !input.value.trim();
+    editing = input.value.trim() !== selection();
+    paint();
+  });
   input.addEventListener("change", () => savePath(input.value));
   const statusName = {ready: "On disk", wrong: "Wrong file", stale: "Missing file"}[state] || "Not selected";
   const status = mpChip(statusName, state);
@@ -95,38 +121,54 @@ function mpRow(f, key, m) {
     title: "Check the model's full tensor layout and official checksum without loading it onto the GPU."});
   const cancelButton = el("button", {class: "btn btn-sm", text: "Cancel", hidden: true,
     title: "Stop the current disk verification.",
-    onclick: () => api("/api/models/verify/cancel", {family: f.key, key}).catch(
-      (error) => { verification.textContent = "Could not cancel: " + error.message; })});
+    onclick: () => {
+      if (job.running && job.started)
+        api("/api/models/verify/cancel", {family: f.key, key}).catch(
+          (error) => { message.textContent = "Could not cancel: " + error.message; });
+    }});
+  const paint = () => {
+    const same = job.selection === selection() && job.selection === input.value.trim();
+    const result = same && !editing && !saveFailed ? job.result : null;
+    verifyButton.disabled = !same || editing || saveFailed || !job.selection || job.running;
+    cancelButton.hidden = !same || !job.running || !job.started;
+    const names = {pass: "Verified identity", layout_match: "Architecture matches",
+      layout_mismatch: "Layout mismatch", different: "Different build",
+      unverified: "Unverified", invalid: "Invalid file", cancelled: "Cancelled", error: "Error"};
+    verification.textContent = !result ? (same && job.running ? "Starting…" : "Not tested") :
+      result.state === "running" ? "Testing " + (result.stage || "model") +
+        (result.total ? " " + Math.floor(100 * result.done / result.total) + "%" : "") + "…" :
+      (names[result.state] || result.state) + ": " + (result.message || "");
+    verification.dataset.result = result ? result.state : "";
+    verification.title = result ? JSON.stringify(result.match || result.structure ||
+      result.structures || result.expected || result.reference_errors || {}) :
+      "Path existence does not verify model identity.";
+  };
+  job.paint = paint;
+  paint();
   const verify = async () => {
-    if (verifyButton.disabled) return;
-    verifyButton.disabled = true;
-    cancelButton.hidden = false;
-    verification.textContent = "Starting…";
+    if (verifyButton.disabled || job.running) return null;
+    const selected = job.selection;
+    job.running = true; job.started = false; job.result = null; job.paint?.();
     try {
       await pending;
-      let result = await api("/api/models/verify", {family: f.key, key});
+      if (saveFailed || editing || selection() !== selected || jobs.get(slot) !== job) return null;
+      let result = await api("/api/models/verify", {family: f.key, key, selection: selected});
+      job.started = true;
       while (result.state === "running") {
-        const percent = result.total ? " " + Math.floor(100 * result.done / result.total) + "%" : "";
-        verification.textContent = "Testing " + (result.stage || "model") + percent + "…";
+        if (result.selection !== selected) throw Error("Verification selection changed");
+        job.result = result; job.paint?.();
         await new Promise((resolve) => setTimeout(resolve, 650));
         result = await api("/api/models/verify/status?family=" +
           encodeURIComponent(f.key) + "&key=" + encodeURIComponent(key));
       }
-      const names = {pass: "Verified identity", layout_match: "Architecture matches",
-        layout_mismatch: "Layout mismatch", different: "Different build",
-        unverified: "Unverified", invalid: "Invalid file", cancelled: "Cancelled", error: "Error"};
-      verification.textContent = (names[result.state] || result.state) + ": " + (result.message || "");
-      verification.title = JSON.stringify(result.match || result.structure ||
-        result.structures || result.expected || result.reference_errors || {});
-      verification.dataset.result = result.state;
+      if (result.selection !== selected) throw Error("Verification selection changed");
+      job.result = result; job.paint?.();
       return result;
     } catch (error) {
-      verification.textContent = "Test failed: " + error.message;
-      verification.dataset.result = "error";
+      job.result = {state: "error", message: error.message}; job.paint?.();
       return null;
     } finally {
-      cancelButton.hidden = true;
-      verifyButton.disabled = !String(S.prefs[key] || "").trim();
+      job.running = false; job.started = false; job.paint?.();
     }
   };
   verifyButton.addEventListener("click", verify);
@@ -196,7 +238,10 @@ function mpToolbar(families, f) {
       // queue or turn a CSS selector into model identity.
       const tasks = mpModels(f).map(([key]) => S.mpVerifyTasks?.[key])
         .filter((task) => task && task.path.trim());
-      for (const task of tasks) await task.run();
+      for (const task of tasks) {
+        const result = await task.run();
+        if (!result || ["cancelled", "error"].includes(result.state)) break;
+      }
     } finally { testAll.disabled = false; }
   });
   const top = el("div", {class: "mp-workspace-head"},
@@ -412,6 +457,7 @@ window.FizgigForkModelLibrary = Object.freeze({
   mount(host) {
     S.mpRows = {};
     S.mpVerifyTasks = {};
+    for (const job of (S.mpVerification || new Map()).values()) job.paint = null;
     const families = S.schema.families.filter((f) => !f.prefs_skip);
     const selected = families.find((f) => f.key === S.mpFamily) ||
       families.find((f) => f.key === S.family) || families[0];

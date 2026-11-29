@@ -113,3 +113,6 @@
   .mp-model-badges { width: 100%; }
 }
 
+
+/* Verification explanations may contain long paths or reference names. */
+.mp-model-meta .mp-row-progress { max-width: 100%; overflow-wrap: anywhere; }

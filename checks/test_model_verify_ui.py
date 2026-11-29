@@ -26,9 +26,9 @@ function el(tag, attrs = {}, ...children) {
 }
 const S = {prefs: {dit: "/models/test.safetensors"}, mpRows: {}, mpVerifyTasks: {}};
 const api = async (path) => {
-  if (path === "/api/models/verify") return {state: "running", stage: "inspect", done: 0, total: 0};
+  if (path === "/api/models/verify") return {state: "running", selection: S.prefs.dit, stage: "inspect", done: 0, total: 0};
   if (path.startsWith("/api/models/verify/status?")) return {
-    state: "layout_match", message: "Tensor layout matches the expected architecture."};
+    state: "layout_match", selection: S.prefs.dit, message: "Tensor layout matches the expected architecture."};
   throw Error("Unexpected API: " + path);
 };
 const mpRow = vm.runInNewContext("(" + source.slice(start, end) + ")", {
@@ -54,6 +54,11 @@ const mpRow = vm.runInNewContext("(" + source.slice(start, end) + ")", {
   assert(status.textContent.startsWith("Architecture matches"), status.textContent);
   assert.equal(status.dataset.result, "layout_match");
   assert.equal(button.disabled, false);
+  const input = nodes.find(n => n.tag === "input");
+  input.value = "/models/other.safetensors";
+  input.events.input();
+  assert.equal(status.textContent, "Not tested");
+  assert.equal(button.disabled, true);
 })().catch((err) => { console.error(err); process.exitCode = 1; });
 """
     proc = subprocess.run(["node", "-e", node, str(app_path)], capture_output=True,
