@@ -35,6 +35,32 @@ def _lat5(x):
     return x if x.dim() == 5 else x.unsqueeze(2)
 
 
+def picture_tokens_scaled(cond, strength):
+    """The reference Strength box on the prompt side: the rows the text encoder made from the reference picture (its
+    vision tokens, token_tags VIDEO_TAG) scaled by the strength (0-1; 0 = the picture's rows zeroed). The prompt's
+    words were encoded after the picture, so they still carry some of it. The cond as it is without a box, without
+    tags, or when the tags don't line up with the rows."""
+    if strength is None or cond.get("token_tags") is None:
+        return cond
+    try:
+        s = max(0.0, min(1.0, float(strength)))
+    except (TypeError, ValueError):
+        return cond
+    if s == 1.0:
+        return cond
+    from fizgig.minimax.embedder import VIDEO_TAG
+    h, tags = cond["hidden_states"], cond["token_tags"]
+    t = tags[0] if tags.dim() == 2 else tags
+    if t.shape[0] != h.shape[-2]:
+        return cond
+    pic = (t == VIDEO_TAG).to(h.device)
+    if not bool(pic.any()):
+        return cond
+    scale = torch.where(pic, torch.tensor(s, dtype=h.dtype, device=h.device),
+                        torch.tensor(1.0, dtype=h.dtype, device=h.device)).unsqueeze(-1)
+    return {**cond, "hidden_states": h * scale}
+
+
 class _VAEBox(torch.nn.Module):
     """The image VAE and the device it works on. A module, so the workbench can park it (`.to("cpu")`) like any
     family's VAE on a small card; vae["vae"] / vae["device"] as the driver reads it."""
@@ -68,16 +94,26 @@ class MiniMaxH3ImageDriver(FamilyDriver):
     def max_blocks_to_swap(self, dit=None):
         return 40                     # H3's cap (50 blocks, >= 10 resident)
 
+    def precision_problem(self, precision, dit_path):
+        """int8 needs a pruned file (its own int8 codes, or bf16 / fp8 converted at load), not the unpruned one (#357)."""
+        from fizgig.minimax.common import int8_problem
+        return int8_problem(dit_path, self.description) if precision == "int8" else ""
+
     def load_planned(self, path, device, precision, blocks_to_swap):
         """The base at int8 (the file's ConvRot codes), NF4 or HQQ, the last n blocks streamed host->device through
-        the ring for their type, as MiniMax H3 loads it (minimax/driver.py load_planned)."""
+        the ring for their type, as MiniMax H3 loads it (minimax/driver.py load_planned). A pruned bf16 / fp8 file is
+        converted to int8 at load; int8 of the full unpruned file loads 4-bit, the smaller base (#357)."""
         import os
+        from fizgig.minimax.common import int8_loadable
         mode = precision if precision in ("int8", "nf4", "hqq") else "int8"
+        if mode == "int8" and not int8_loadable(path):
+            logger.warning(f"[precision] {os.path.basename(path)} is the full unpruned checkpoint: 4-bit, not int8")
+            mode = "nf4"
         n = max(0, min(int(blocks_to_swap or 0), self.max_blocks_to_swap()))
         dit = M.load_dit(path, device, base_quant=mode, blocks_to_swap=n, compute_dtype=DTYPE)
         if n > 0:
             ring = mode == "int8" or os.environ.get("FIZGIG_NO_NF4_H2D") != "1"
-            n = dit.enable_block_swap(n, h2d_only=ring, ring_size=2)
+            n = dit.enable_block_swap(n, h2d_only=ring, ring_size=self.description.swap_ring_slots)
             logger.info(f"[vram] block swap: the last {n} blocks stream host->device ({mode})")
         self._n_swap, self._grid = n, dit.final_layer.pdd_sigmas
         logger.info(f"[precision] {os.path.basename(path)}: {mode}, {n} blocks streamed; noise levels "
@@ -470,9 +506,15 @@ class MiniMaxH3ImageDriver(FamilyDriver):
         tags = cond.get("token_tags")
         if tags is not None:
             tags = tags[0] if tags.dim() == 2 else tags
+        # the sampler: the call's options, else the run's family option (Samples tab), else Euler (the model's own)
+        opts = {**(getattr(self, "options", None) or {}), **dict(options or ())}
+        sampler = str(opts.get("sampler") or "euler").strip().lower()
+        cond = picture_tokens_scaled(cond, opts.get("ref_strength"))     # the reference Strength box, prompt side
         z = S.sample(dit, self._real_tokens(cond), width, height, steps=steps, seed=seed, sigmas=sigmas,
                      noise=None if noise is None else _lat5(noise), on_step=on_step,
-                     refs=[_lat5(r) for r in refs] if refs else None, text_token_tags=tags)
+                     refs=[_lat5(r) for r in refs] if refs else None, text_token_tags=tags, sampler=sampler,
+                     boost=opts.get("boost_steps") or 0,       # Speed boost (Samples tab / Studio's own pick)
+                     ref_aug=S.reference_aug(opts.get("ref_strength")))   # the reference Strength box
         return z[:, :, 0]
 
     def pad_conditioning(self, conds):
