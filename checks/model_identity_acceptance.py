@@ -53,7 +53,7 @@ def main():
         vae = model("sdxl", "sdxl_vae")
         correct = download(vae.repo, vae.path)
         renamed = root / "renamed.safetensors"
-        os.link(correct, renamed)
+        os.link(correct.resolve(), renamed)
         custom = root / "custom-vae.safetensors"
         shutil.copyfile(correct, custom)
         with custom.open("r+b") as handle:
