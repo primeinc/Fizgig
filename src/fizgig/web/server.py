@@ -5155,10 +5155,14 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError("Unknown model family or slot.")
                     # Verify the user's currently saved file, not an arbitrary path
                     # supplied by a remote browser.
-                    stored = pref_path(load_prefs(), key)
+                    prefs = load_prefs()
+                    selection = str(prefs.get(key) or "").strip()
+                    stored = pref_path(prefs, key)
                     if not stored:
                         raise ValueError("Save a model path before testing.")
-                    return self.json(model_validation.start(family, key, stored))
+                    if b.get("selection") != selection:
+                        raise ValueError("The saved model path changed. Refresh Preferences before testing.")
+                    return self.json(model_validation.start(family, key, stored, selection=selection))
                 except ValueError as exc:
                     return self.json({"error": str(exc)}, 400)
             if path == "/api/models/verify/cancel":

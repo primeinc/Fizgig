@@ -151,13 +151,24 @@ def _inspect_directory(path):
 
 def _sources(model, builds=(), alias_models=()):
     result = []
-    known = set()
+    known = {}
 
     def add(repo, path, label, sha256="", revision=""):
-        if not repo or not path or (repo, path, revision) in known:
+        if not repo or not path:
             return
-        known.add((repo, path, revision))
-        result.append({"repo": repo, "path": path, "label": label, "sha256": sha256, "revision": revision})
+        identity = (repo, path, revision)
+        if identity in known:
+            # ModelFile.alt_path and TextEncoderBuild can name the same file.
+            # Do not discard the stronger, explicit checksum on deduplication.
+            previous = known[identity]
+            if sha256:
+                if previous["sha256"] and previous["sha256"].lower() != sha256.lower():
+                    raise ValueError("Conflicting catalog checksums for " + repo + "/" + path)
+                previous["sha256"] = sha256
+            return
+        entry = {"repo": repo, "path": path, "label": label, "sha256": sha256, "revision": revision}
+        known[identity] = entry
+        result.append(entry)
 
     if model is not None:
         # A converted file is not byte-identical to the published source.
@@ -276,13 +287,16 @@ def validate_path(path, model, *, builds=(), alias_models=(), lookup=None,
     # overwrite every pass/different/layout_match result in dictionary merges.
     structural.pop("state")
     role = getattr(model, "role", "") if model is not None else ""
-    if _wrong_kind(structural["kind"], role, getattr(model, "inside", "") if model else ""):
-        return {"state": "invalid", "path": path, **{k: v for k, v in structural.items() if k != "state"},
+    wrong_kind = _wrong_kind(structural["kind"], role, getattr(model, "inside", "") if model else "")
+    def wrong_component():
+        return {"state": "invalid", "path": path, **structural,
                 "message": f"Wrong component type: this looks like {structural['kind']}, not {role}."}
     if cancel is not None and cancel.is_set():
         return {"state": "cancelled", "path": path, "message": "Test cancelled."}
     refs = _sources(model, builds, alias_models)
     if not refs:
+        if wrong_kind:
+            return wrong_component()
         return {"state": "unverified", "path": path, **{k: v for k, v in structural.items() if k != "state"},
                 "message": "Valid safetensors layout, but this slot has no trusted reference checksum."}
     resolve = lookup or _hub_reference
@@ -343,13 +357,26 @@ def validate_path(path, model, *, builds=(), alias_models=(), lookup=None,
                         "message": "Exact SHA-256 match. File identity VERIFIED; runtime GPU loading not tested.",
                         "match": {k: candidate.get(k) for k in ("repo", "path", "label", "revision")},
                         "sha256": digest, "bytes": before[2]}
+    # Exact catalog bytes take precedence over heuristic tensor naming.
+    # Unavailable references must not become evidence of a wrong architecture.
+    if cancel is not None and cancel.is_set():
+        return {"state": "cancelled", "path": path, "message": "Test cancelled."}
+    try:
+        unchanged = _identity(path) == before
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        return {"state": "invalid", "path": path,
+                "message": "The file was modified or removed while it was being tested."}
     # A custom fine-tune often has different bytes but exactly the same
     # names/shapes as its base model. A custom quantized conversion may not.
     if matched_layout:
         return {"state": "layout_match", "path": path, **structural,
                 "message": "Tensor names and shapes match this model architecture. File identity, Base/SFT variant, and loader execution are NOT verified.",
                 "structure": matched_layout, "sha256": digest}
-    if rejected_layouts and not uncertain_layouts:
+    if wrong_kind:
+        return wrong_component()
+    if rejected_layouts and len(rejected_layouts) == len(refs):
         return {"state": "layout_mismatch", "path": path, **structural,
                 "message": "Tensor names/shapes conflict with the available catalog builds. Likely wrong architecture or unsupported conversion; no loader was run.",
                 "structures": rejected_layouts[:3], "sha256": digest}
@@ -387,7 +414,7 @@ def status(family, key):
         return dict(_JOBS.get((family, key), {"state": "idle"}))
 
 
-def start(family, key, path, *, lookup=None):
+def start(family, key, path, *, lookup=None, selection=None):
     global _ACTIVE, _STOP
     model, builds, shared = _catalog(family, key)
     if not isinstance(path, str) or len(path) > 4096:
@@ -399,7 +426,9 @@ def start(family, key, path, *, lookup=None):
         _ACTIVE = slot
         stop = threading.Event()
         _STOP = stop
-        _JOBS[slot] = {"state": "running", "stage": "inspect", "path": path, "done": 0, "total": 0}
+        selection = path if selection is None else selection
+        _JOBS[slot] = {"state": "running", "stage": "inspect", "path": path, "selection": selection,
+                       "done": 0, "total": 0}
 
         def progress(stage, done, total):
             with _LOCK:
@@ -414,6 +443,7 @@ def start(family, key, path, *, lookup=None):
             except Exception as exc:
                 outcome = {"state": "error", "message": "Model test failed: " + str(exc)[:250]}
             with _LOCK:
+                outcome["selection"] = selection
                 _JOBS[slot] = outcome
                 if _ACTIVE == slot:
                     _ACTIVE, _STOP = None, None

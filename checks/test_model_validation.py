@@ -196,3 +196,47 @@ def test_converted_artifact_is_not_compared_with_source_bytes(tmp_path):
     def lookup(*args):
         raise AssertionError("a converted model cannot have source byte identity")
     assert validate_path(str(file), _model(convert="example:convert"), lookup=lookup)["state"] == "unverified"
+
+def test_duplicate_alternative_retains_pinned_checksum(tmp_path):
+    file = tmp_path / "encoder.safetensors"
+    want = _safetensors(file, ["model.layers.0.self_attn.q_proj.weight"])
+    model = _model(role="text_encoder", repo="", path="")
+    model.alt_repo = "org/encoder"
+    model.alt_path = "weights.safetensors"
+    build = SimpleNamespace(repo=model.alt_repo, path=model.alt_path, label="pinned", sha256="1" * 64)
+    result = validate_path(str(file), model, builds=[build], lookup=lambda *_: {
+        "sha256": want, "size": file.stat().st_size})
+    assert result["state"] == "unverified"
+    assert "conflicts" in result["reference_errors"][0]
+
+
+def test_exact_official_identity_beats_component_name_heuristic(tmp_path):
+    file = tmp_path / "official.safetensors"
+    want = _safetensors(file, ["transformer_blocks.0.attn.to_q.lora_A.weight"])
+    result = validate_path(str(file), _model(), lookup=lambda *_: {
+        "sha256": want, "size": file.stat().st_size})
+    assert result["state"] == "pass"
+
+
+def test_inaccessible_alternate_prevents_definitive_layout_mismatch(tmp_path):
+    file = tmp_path / "custom.safetensors"
+    _safetensors(file, _keys())
+    model = _model()
+    model.alt_repo, model.alt_path = "org/alternate", "alternate.safetensors"
+    def lookup(repo, path):
+        if repo == model.alt_repo:
+            raise OSError("unavailable")
+        return {"sha256": "0" * 64, "size": file.stat().st_size,
+                "tensors": {f"other.{i}": [4] for i in range(48)}}
+    assert validate_path(str(file), model, lookup=lookup)["state"] != "layout_mismatch"
+
+
+def test_changed_file_without_hash_is_not_reported_as_a_matching_layout(tmp_path):
+    file = tmp_path / "changing.safetensors"
+    _safetensors(file, _keys())
+    def lookup(*_):
+        file.write_bytes(b"replaced during lookup")
+        return {"tensors": {key: [4] for key in _keys()}}
+    result = validate_path(str(file), _model(), lookup=lookup)
+    assert result["state"] == "invalid"
+    assert "modified" in result["message"]
