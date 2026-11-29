@@ -153,17 +153,22 @@ def _sources(model, builds=(), alias_models=()):
     result = []
     known = set()
 
-    def add(repo, path, label, sha256=""):
-        if not repo or not path or (repo, path) in known:
+    def add(repo, path, label, sha256="", revision=""):
+        if not repo or not path or (repo, path, revision) in known:
             return
-        known.add((repo, path))
-        result.append({"repo": repo, "path": path, "label": label, "sha256": sha256})
+        known.add((repo, path, revision))
+        result.append({"repo": repo, "path": path, "label": label, "sha256": sha256, "revision": revision})
 
     if model is not None:
-        add(getattr(model, "repo", ""), getattr(model, "path", ""), "Catalog build")
+        # A converted file is not byte-identical to the published source.
+        if not getattr(model, "convert", ""):
+            add(getattr(model, "repo", ""), getattr(model, "path", ""), "Catalog build",
+                revision=getattr(model, "revision", ""))
         add(getattr(model, "alt_repo", ""), getattr(model, "alt_path", ""), "Alternative build")
         for sibling in alias_models:
-            add(getattr(sibling, "repo", ""), getattr(sibling, "path", ""), "Shared-family build")
+            if not getattr(sibling, "convert", ""):
+                add(getattr(sibling, "repo", ""), getattr(sibling, "path", ""), "Shared-family build",
+                    revision=getattr(sibling, "revision", ""))
             add(getattr(sibling, "alt_repo", ""), getattr(sibling, "alt_path", ""),
                 "Shared-family alternative")
         if getattr(model, "role", "") == "text_encoder":
@@ -172,11 +177,11 @@ def _sources(model, builds=(), alias_models=()):
     return result
 
 
-def _hub_reference(repo, path):
+def _hub_reference(repo, path, revision=None):
     """Resolve a *specific* Hub commit before reading one file's LFS metadata."""
     from huggingface_hub import HfApi
     api = HfApi()
-    model = api.model_info(repo, timeout=12)
+    model = api.model_info(repo, revision=revision, timeout=12)
     if not model.sha:
         raise ValueError("Hub did not return a model revision")
     files = api.get_paths_info(repo, [path], revision=model.sha)
@@ -291,7 +296,12 @@ def validate_path(path, model, *, builds=(), alias_models=(), lookup=None,
             return {"state": "cancelled", "path": path, "message": "Test cancelled."}
         source = dict(item)
         try:
-            remote = resolve(item["repo"], item["path"])
+            revision = item.get("revision")
+            remote = (resolve(item["repo"], item["path"], revision) if revision
+                      else resolve(item["repo"], item["path"]))
+            if revision and remote.get("revision") != revision:
+                errors.append(item["label"] + ": Hub reference differs from catalog revision")
+                continue
             pinned = (item.get("sha256") or "").lower()
             upstream = (remote.get("sha256") or "").lower()
             if pinned and upstream and pinned != upstream:

@@ -24,52 +24,50 @@ from safetensors.torch import save_file, load_file
 from PIL import Image
 import cv2
 
-from fizgig.dataset.masks import folder_names, is_mask_file, load_mask, mask_for_stem, mask_problem
+from fizgig.dataset import compact_text
+from fizgig.dataset.masks import (SEG_AREAS, element_map, face_box, folder_names, is_mask_file, load_element,
+                                  load_face, load_mask, mask_for_stem, mask_problem)
 from fizgig.utils.safetensors import mem_eff_save_file, MemoryEfficientSafeOpen
 from fizgig.training.metadata import (ARCHITECTURE_KLEIN_9B, ARCHITECTURE_KLEIN_9B_FULL,
                                       ARCHITECTURE_MINIMAX)
 
 import logging
 from fizgig.utils.upright import open_upright
+from fizgig.dataset.caption_file import decode_caption, read_caption  # noqa: F401  (light: Start reads captions too)
 
 logger = logging.getLogger(__name__)
 
 
-def decode_caption(raw: bytes, caption_path: str) -> str:
-    """Decode a caption file's bytes, tolerating encodings other than UTF-8.
+def caption_lines(text: str, replace=()) -> list:
+    """Several captions per picture: a caption file's non-blank lines, each stripped and with `replace` (compiled
+    (pattern, to) pairs, multi-person fusing) applied to it on its own."""
+    out = []
+    for line in str(text).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        for pat, to in replace:
+            line = pat.sub(lambda _m, t=to: t, line)
+        out.append(line)
+    return out
 
-    Captions written by the Captions tab are UTF-8, but datasets assembled elsewhere
-    routinely carry Windows-1252 text — one curly apostrophe (0x92) in one file out of a
-    hundred used to abort the whole caching run with a bare UnicodeDecodeError deep in a
-    worker thread that named no file at all.
 
-    Order: UTF-16 if there's a BOM (Notepad's "Unicode" save), then UTF-8 (BOM tolerated),
-    then cp1252, then latin-1 — which maps every byte and so cannot fail. Anything past
-    UTF-8 is logged with the path, so a genuinely mis-encoded caption is still visible
-    instead of being silently mangled into the training data.
-    """
-    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            text = raw.decode("utf-16")
-            logger.warning("Caption %s is UTF-16 — decoded, but re-save it as UTF-8.", caption_path)
-            return text
-        except UnicodeDecodeError:
-            pass
-    try:
-        return raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        pass
-    for encoding in ("cp1252", "latin-1"):
-        try:
-            text = raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue  # cp1252 leaves a handful of bytes undefined; latin-1 won't.
-        logger.warning("Caption %s is not valid UTF-8 — decoded as %s. Re-save it as UTF-8 to "
-                       "silence this warning.", caption_path, encoding)
-        return text
-    logger.warning("Caption %s could not be decoded in any known encoding — undecodable bytes "
-                   "replaced.", caption_path)
-    return raw.decode("utf-8", errors="replace")
+def text_cache_alt_path(te_path: str, k: int) -> str:
+    """The text cache of a picture's caption line k+1 (k >= 1) beside its first line's `<stem>_<arch>_te.safetensors`:
+    `<stem>_<arch>_tealt<k>.safetensors` - outside the `*_te.safetensors` glob, as the `_teref` files are."""
+    stem, ext = os.path.splitext(te_path)
+    return f"{stem}alt{k}{ext}"
+
+
+def text_cache_alts(te_path: str) -> list:
+    """The extra caption lines' text caches that exist for a picture, in order."""
+    out, k = [], 1
+    while os.path.exists(text_cache_alt_path(te_path, k)):
+        out.append(text_cache_alt_path(te_path, k))
+        k += 1
+    return out
+
+
 logging.basicConfig(level=logging.INFO)
 
 
@@ -237,7 +235,17 @@ def resize_image_to_bucket(image: Union[Image.Image, np.ndarray], bucket_reso: T
         arr = np.array(img)
     else:
         arr = np.array(image) if is_pil else image
-        arr = cv2.resize(arr, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        if arr.ndim == 3 and arr.shape[-1] == 4:
+            # premultiplied while averaging, so a transparent area's hidden colour doesn't bleed into the edges (the
+            # PIL path above does the same)
+            a = arr[..., 3:].astype(np.float32) / 255.0
+            pm = cv2.resize(np.concatenate([arr[..., :3] * a, a * 255.0], -1), (new_w, new_h),
+                            interpolation=cv2.INTER_AREA)
+            al = pm[..., 3:] / 255.0
+            rgb = np.where(al > 0, pm[..., :3] / np.maximum(al, 1e-6), 0.0)
+            arr = np.concatenate([rgb, pm[..., 3:]], -1).round().clip(0, 255).astype(np.uint8)
+        else:
+            arr = cv2.resize(arr, (new_w, new_h), interpolation=cv2.INTER_AREA)
 
     crop_left = (new_w - bucket_width) // 2
     crop_top = (new_h - bucket_height) // 2
@@ -472,6 +480,14 @@ class BucketSelector:
 # BucketBatchManager
 # ---------------------------------------------------------------------------
 
+SIDE_BY_SIDE = "fizgig_mp_"      # LoRA Isolation's side-by-side pictures' names (families/multi_person.PREFIX)
+
+
+def side_by_side(key) -> bool:
+    """Is this item key (its dataset block's prefix + its name) one of LoRA Isolation's side-by-sides?"""
+    return str(key).rsplit(":", 1)[-1].startswith(SIDE_BY_SIDE)
+
+
 class BucketBatchManager:
     """Manages batched iteration over bucketed items, loading cached tensors."""
 
@@ -489,11 +505,65 @@ class BucketBatchManager:
         self.num_timestep_buckets = num_timestep_buckets
         self.timestep_pool: Optional[list[list[float]]] = None
 
+        self.quota: Optional[dict] = None   # limit(): items a bucket gives each epoch (None = all of them)
         self.bucket_batch_indices: list[Tuple[Tuple[int, int], int]] = []
         for reso in self.bucket_resos:
-            num_batches = math.ceil(len(self.buckets[reso]) / self.batch_size)
+            num_batches = math.ceil(len(self.buckets[reso]) / self.bucket_batch(reso))
             for i in range(num_batches):
                 self.bucket_batch_indices.append((reso, i))
+
+    def limit(self, per_epoch: int) -> int:
+        """At most per_epoch items an epoch (a LoRA's regularisation set, --reg_per_epoch). Each bucket gives its
+        share by its size: the whole part every epoch, and the leftover places go to buckets drawn afresh each epoch
+        in proportion to what's left of their share (shuffle), so a small bucket whose share is under one picture
+        still trains its fair part of the epochs (it was never picked: a fixed share of 0). The steps an epoch stay
+        the count made here (the run's totals hold), and the buckets' shuffle makes them a different handful each
+        time. Returns the items there are."""
+        total = sum(len(b) for b in self.buckets.values())
+        if per_epoch <= 0 or per_epoch >= total:
+            return total
+        self._raw = {r: per_epoch * len(self.buckets[r]) / total for r in self.bucket_resos}
+        quota = {r: int(v) for r, v in self._raw.items()}
+        for r in sorted(self.bucket_resos, key=lambda r: self._raw[r] - quota[r], reverse=True)[:per_epoch - sum(quota.values())]:
+            quota[r] += 1                      # the count: largest remainders first, the shares add up to per_epoch
+        self.quota = quota
+        self.bucket_batch_indices = self._indices(quota)
+        self._n_batches = len(self.bucket_batch_indices)
+        return total
+
+    def _indices(self, quota):
+        return [(r, i) for r in self.bucket_resos for i in range(math.ceil(quota[r] / self.bucket_batch(r)))]
+
+    def _draw_quota(self):
+        """This epoch's shares: each bucket's whole part, plus the leftover places by systematic sampling over the
+        buckets in a random order, so a bucket gets one with a chance equal to its share's fraction."""
+        quota = {r: int(v) for r, v in self._raw.items()}
+        extra = sum(self.quota.values()) - sum(quota.values())
+        if extra > 0:
+            order = list(self.bucket_resos)
+            random.shuffle(order)
+            u, acc, got = random.random(), 0.0, []
+            for r in order:
+                frac = self._raw[r] - quota[r]
+                if frac > 0 and math.floor(acc + frac - u) > math.floor(acc - u):
+                    got.append(r)
+                acc += frac
+            rest = sorted((r for r in order if r not in got), key=lambda r: self._raw[r] - quota[r], reverse=True)
+            for r in (got + rest)[:extra]:           # rounding can leave one short or over: the count holds
+                quota[r] += 1
+        self.quota = quota
+        idx = self._indices(quota)
+        if len(idx) > self._n_batches:               # batches over 1 picture: the steps stay the count made at start
+            random.shuffle(idx)
+            idx = idx[:self._n_batches]
+        while len(idx) < self._n_batches:
+            idx.append(random.choice(idx))
+        self.bucket_batch_indices = idx
+
+    def bucket_batch(self, reso):
+        """Items a step from this bucket: Batch size for pictures, 1 for a clip's or a voice's bucket (a step packs
+        thousands of a clip's tokens already, and its sound rows are its own)."""
+        return 1 if reso and reso[0] in ("clip", "audio") else self.batch_size
 
     def show_bucket_info(self):
         for reso in self.bucket_resos:
@@ -503,6 +573,8 @@ class BucketBatchManager:
     def shuffle(self):
         for bucket in self.buckets.values():
             random.shuffle(bucket)
+        if self.quota is not None:
+            self._draw_quota()
         random.shuffle(self.bucket_batch_indices)
 
         if self.num_timestep_buckets is not None and self.num_timestep_buckets > 1:
@@ -527,14 +599,20 @@ class BucketBatchManager:
     def __getitem__(self, idx: int) -> dict[str, Any]:
         bucket_reso, batch_idx = self.bucket_batch_indices[idx]
         bucket = self.buckets[bucket_reso]
-        start = batch_idx * self.batch_size
-        end = min(start + self.batch_size, len(bucket))
+        start = batch_idx * self.bucket_batch(bucket_reso)
+        end = min(start + self.bucket_batch(bucket_reso), len(bucket) if self.quota is None
+                  else self.quota.get(bucket_reso, len(bucket)))
 
         batch_tensor_data: dict[str, list[torch.Tensor]] = {}
 
         for item_info in bucket[start:end]:
             sd_latent = load_file(item_info.latent_cache_path)
-            sd_te = load_file(item_info.text_encoder_output_cache_path)
+            # Several captions per picture: one of its lines at random, a fresh pick every time it comes round. Looked up
+            # each time, so a caption fixed mid-run (more or fewer lines) is followed from the next step
+            _alts = (text_cache_alts(item_info.text_encoder_output_cache_path)
+                     if getattr(item_info, "multi_caption", False) else None)
+            sd_te = compact_text.load(random.choice([item_info.text_encoder_output_cache_path] + _alts) if _alts
+                              else item_info.text_encoder_output_cache_path)
             if getattr(item_info, "still_only", False):
                 # the clip's still item: the cached sharpest-face frame when the cache pass
                 # made one, else frame 0 sliced from the clip latent [C, T, H, W] -> [C, H, W]
@@ -616,11 +694,30 @@ class BucketBatchManager:
                         m = load_mask(it.mask_path, it.original_size, it.bucket_size, (lh, lw))
                 masks.append(torch.from_numpy(m)[None] if m is not None else torch.ones(1, *lat.shape[-2:]))
             batch_tensor_data["loss_mask"] = masks
+        # Boost the face: each item's face oval on its latent's grid (zeros without a face)
+        if any(getattr(it, "face_box", None) or getattr(it, "element_map", None) is not None
+               for it in bucket[start:end]):
+            faces = []
+            for it, lat in zip(bucket[start:end], batch_tensor_data.get("latents", [])):
+                lh, lw = lat.shape[-2:]
+                bw, bh = it.bucket_size
+                f = None
+                if abs(bw / lw - bh / lh) < 1e-6:
+                    if getattr(it, "face_box", None):
+                        f = load_face(it.face_box, it.original_size, it.bucket_size, (lh, lw),
+                                      getattr(it, "face_area", "face"))
+                    elif getattr(it, "element_map", None) is not None:
+                        f = load_element(it.element_map, it.original_size, it.bucket_size, (lh, lw))
+                faces.append(torch.from_numpy(f)[None] if f is not None else torch.zeros(1, lh, lw))
+            batch_tensor_data["face_weight"] = faces
 
         # Stack tensors per key
         stacked: dict[str, Any] = {}
         for key, tensors in batch_tensor_data.items():
-            stacked[key] = torch.stack(tensors)
+            if len(tensors) > 1 and any(t.shape != tensors[0].shape for t in tensors):
+                stacked[key] = tensors      # Batch Size above 1: captions of different lengths, grouped by the trainer
+            else:
+                stacked[key] = torch.stack(tensors)
 
         if self.timestep_pool is not None:
             stacked["timesteps"] = self.timestep_pool[idx][:end - start]
@@ -660,8 +757,12 @@ class ImageDirectoryDatasource:
         family=None,
         caption_replace=None,
         extra_reference_directory: Optional[str] = None,
+        multi_caption: bool = False,
     ):
         import re
+        # Several captions per picture (#300, the Training tab tick): each line of a caption file is a caption of its
+        # own; get_caption hands them on joined by "\n", each stripped and fused on its own, blank lines dropped
+        self.multi_caption = bool(multi_caption)
         self.caption_replace = [(re.compile(r"(?<!\w)" + re.escape(str(a)) + r"(?!\w)", re.I), str(b))
                                 for a, b in (caption_replace or []) if str(a)]
         self.image_directory = image_directory
@@ -805,8 +906,8 @@ class ImageDirectoryDatasource:
             return image_path, imgs, caption, controls
 
         img = open_upright(image_path)
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGB")
+        if img.mode not in ("RGB", "RGBA"):     # a palette / grey PNG with transparency keeps it, as RGBA
+            img = img.convert("RGBA" if img.mode in ("LA", "PA") or "transparency" in img.info else "RGB")
 
         _, caption = self.get_caption(idx)
 
@@ -816,7 +917,7 @@ class ImageDirectoryDatasource:
             for cp in self.control_paths[image_path]:
                 c = open_upright(cp)
                 if c.mode not in ("RGB", "RGBA"):
-                    c = c.convert("RGB")
+                    c = c.convert("RGBA" if c.mode in ("LA", "PA") or "transparency" in c.info else "RGB")
                 controls.append(c)
 
         return image_path, [img], caption, controls
@@ -829,6 +930,8 @@ class ImageDirectoryDatasource:
         with open(caption_path, "rb") as f:
             raw = f.read()
         caption = decode_caption(raw, caption_path).strip()
+        if self.multi_caption:
+            return image_path, "\n".join(caption_lines(caption, self.caption_replace))
         for pat, to in self.caption_replace:
             caption = pat.sub(lambda _m, t=to: t, caption)
         return image_path, caption
@@ -871,6 +974,15 @@ class ImageDataset(torch.utils.data.Dataset):
     # on its latent's grid as `loss_mask` in the batch. Set on the CLASS by the trainer before the dataset group is
     # generated, like clip_still_as_photo.
     loss_masks: bool = False
+    # LoRA Isolation's side-by-sides (families/multi_person.py, files named SIDE_BY_SIDE...) get their masks whether or
+    # not the run trains masked: the trainer weights them at floor 0 (#407). Set on the CLASS, for a family with masked
+    # training.
+    side_by_side_masks: bool = False
+    # Boost the face (an experiment): anything but 1 gives each still's largest face (masks.face_box) as `face_weight` in the
+    # batch, a soft oval on its latent's grid; the trainer multiplies it into the loss weights. Set on the CLASS.
+    face_boost: float = 1.0
+    face_area: str = "face"           # "head": the oval takes in the hair (masks.load_face); masks.SEG_AREAS: the
+                                      # Make masks person finder's area instead (masks.element_map)
 
     def __init__(
         self,
@@ -892,9 +1004,11 @@ class ImageDataset(torch.utils.data.Dataset):
         photos_only: bool = False,
         mask_directory: Optional[str] = None,
         item_prefix: str = "",
+        multi_caption: bool = False,
         **kwargs,
     ):
         super().__init__()
+        self.multi_caption = bool(multi_caption)      # Several captions per picture (#300): one per line
         # Each picture's training key is item_prefix + its name: a training folder's own pictures have none, a
         # sub-folder's is its path ("outfits/red/"), another subject's or the regularisation set's a tag ("s2:",
         # "reg:") - so same-named pictures in two folders stay apart, and the loss watch finds each one's folder
@@ -948,7 +1062,8 @@ class ImageDataset(torch.utils.data.Dataset):
         self.datasource = ImageDirectoryDatasource(image_directory, caption_extension,
                                                    control_directory, extra_extensions=_extra,
                                                    family=self.family, caption_replace=caption_replace,
-                                                   extra_reference_directory=extra_reference_directory)
+                                                   extra_reference_directory=extra_reference_directory,
+                                                   multi_caption=multi_caption)
 
         if self.cache_directory is None:
             self.cache_directory = self.image_directory
@@ -1174,7 +1289,18 @@ class ImageDataset(torch.utils.data.Dataset):
                     item_key, caption = future.result()
                     item_info = ItemInfo(item_key, caption, (0, 0), (0, 0))
                     item_info.text_encoder_output_cache_path = self.get_text_encoder_output_cache_path(item_info)
-                    data.append(item_info)
+                    if self.multi_caption and "\n" in caption:   # each line its own cache; the first at the usual path
+                        lines = caption.split("\n")
+                        item_info.caption = lines[0]
+                        data.append(item_info)
+                        for k, line in enumerate(lines[1:], start=1):
+                            alt = ItemInfo(item_key, line, (0, 0), (0, 0))
+                            alt.caption_alt = True       # counted once with its picture in the cache progress
+                            alt.text_encoder_output_cache_path = text_cache_alt_path(
+                                item_info.text_encoder_output_cache_path, k)
+                            data.append(alt)
+                    else:
+                        data.append(item_info)
                     futures.remove(future)
 
         def submit_batch(flush: bool = False):
@@ -1305,6 +1431,8 @@ class ImageDataset(torch.utils.data.Dataset):
 
         bucketed: dict[Tuple, list[ItemInfo]] = {}   # (w, h), or ("audio", w, h) for voice items
         _mask_names, masked_items, misfit_masks = None, 0, []
+        multi_items = multi_lines = 0
+        _pic_names, face_items = None, 0
         for cache_file in latent_cache_files:
             tokens = os.path.basename(cache_file).split("_")
             # Filename: {basename}_{W:04d}x{H:04d}_{arch}.safetensors
@@ -1345,18 +1473,24 @@ class ImageDataset(torch.utils.data.Dataset):
                     # A VRAM-capped clip (or one cached at an older, lower Target Megapixels)
                     # — train it at its cached size rather than dropping it: dropping made a
                     # clips-only dataset crash with "No training items" right after a clean
-                    # cache run. Batch size 1 only: mixed sizes cannot stack into one batch
-                    # (H3 always runs batch 1, so this guard is belt-and-braces).
-                    if self.batch_size != 1:
-                        skipped_wrong_reso += 1
-                        continue
+                    # cache run. A clip trains on a step of its own at any Batch size (below).
                     accepted_smaller_clips += 1
                 bucket_key = bucket_reso
+                if self.batch_size > 1 and self.latent_cache_frames(cache_file) > 1:
+                    bucket_key = ("clip",) + bucket_reso      # Batch size batches pictures; a clip trains on its own
             item_info = ItemInfo(self.item_prefix + item_key, "", image_size, bucket_reso,
                                  latent_cache_path=cache_file)
             item_info.text_encoder_output_cache_path = te_cache
+            if self.multi_caption:          # its other caption lines' caches: one is picked at random each step
+                item_info.multi_caption = True
+                _alts = text_cache_alts(te_cache)
+                multi_items += bool(_alts)
+                multi_lines += 1 + len(_alts)
             _mdir = self.mask_directory or self.image_directory
-            if self.loss_masks and _mdir and bucket_key == bucket_reso \
+            # a regularisation set's pictures train whole and plain: no mask, no Boost the face (an anchor for the kind
+            # of thing they show, not a subject)
+            if (self.loss_masks or (self.side_by_side_masks and item_key.startswith(SIDE_BY_SIDE))) and _mdir \
+                    and bucket_key == bucket_reso and not self.is_reg \
                     and self.latent_cache_frames(cache_file) <= 1:          # stills only: never a clip or a voice
                 if _mask_names is None:
                     _mask_names = folder_names(_mdir)
@@ -1369,6 +1503,19 @@ class ImageDataset(torch.utils.data.Dataset):
                         misfit_masks.append(f"{os.path.basename(item_info.mask_path)} ({_why})")
                         item_info.mask_path = None              # its picture trains unmasked, and the log says so
                 masked_items += bool(item_info.mask_path)
+            if self.face_boost != 1.0 and self.image_directory and bucket_key == bucket_reso and not self.is_reg \
+                    and self.latent_cache_frames(cache_file) <= 1:          # Boost the face: stills only
+                if _pic_names is None:
+                    _pic_names = folder_names(self.image_directory)
+                _pic = next((os.path.join(self.image_directory, _pic_names[n]) for n in
+                             (item_key.lower() + e.lower() for e in IMAGE_EXTENSIONS) if n in _pic_names), None)
+                item_info.face_area = self.face_area
+                if self.face_area in SEG_AREAS:
+                    item_info.element_map = element_map(_pic, self.face_area) if _pic else None
+                    face_items += item_info.element_map is not None
+                else:
+                    item_info.face_box = face_box(_pic) if _pic else None
+                    face_items += item_info.face_box is not None
 
             bucket = bucketed.get(bucket_key, [])
             for _ in range(self.num_repeats):
@@ -1382,8 +1529,9 @@ class ImageDataset(torch.utils.data.Dataset):
                               latent_cache_path=cache_file)
                 ff.text_encoder_output_cache_path = te_cache
                 ff.still_only = True
+                stills = bucket if bucket_key == bucket_reso else bucketed.setdefault(bucket_reso, [])
                 for _ in range(self.num_repeats):
-                    bucket.append(ff)
+                    stills.append(ff)
                 still_items += self.num_repeats
                 if not self.latent_cache_has_still(cache_file):
                     still_frame0_fallback += 1
@@ -1416,6 +1564,13 @@ class ImageDataset(torch.utils.data.Dataset):
                     f"[dataset] {still_frame0_fallback} clip(s) were cached without a picked "
                     f"still — their frame 0 is used instead. Re-run caching with the tick on "
                     f"(or flush the cache) to pick sharp frames for them.")
+        if self.multi_caption:
+            logger.info(f"[captions] {self.image_directory}: {multi_items} pictures have more than one line, "
+                        f"{multi_lines} captions in all")
+        if self.face_boost != 1.0:
+            what = {"face": "a face", "head": "a face (with its hair)"}.get(self.face_area, self.face_area.replace("_", " "))
+            logger.info(f"[face boost] {face_items} picture(s) in {self.image_directory} have {what} found: it counts "
+                        f"x{self.face_boost:g} in the loss; the rest train as normal")
         if self.loss_masks:
             logger.info(f"[masks] {masked_items} picture(s) in {self.mask_directory or self.image_directory} train "
                         f"with their mask"

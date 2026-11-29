@@ -2,6 +2,7 @@ name: Checks
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [master]
 
@@ -24,7 +25,11 @@ jobs:
           pip install -r checks/requirements.txt
       - name: Python files compile
         run: python -m compileall -q src
-      - name: Web UI scripts parse
-        run: for f in src/fizgig/web/static/*.js; do node --check "$f"; done
+      - name: Web UI scripts parse (recursive, including fork extensions)
+        run: python checks/js_parse_gate.py
+      - name: Validate callable signatures against current canonical upstream
+        run: |
+          git fetch --no-tags --depth=1 https://github.com/shootthesound/Fizgig.git refs/heads/master
+          python checks/upstream_signature_gate.py --upstream-ref FETCH_HEAD
       - name: Checks
         run: python -m pytest checks -q

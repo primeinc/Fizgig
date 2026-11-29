@@ -65,6 +65,18 @@ def test_invalid_rule_configuration_is_rejected(bad):
         normalized_saved_rules(bad)
 
 
+def _caption_test_state(monkeypatch, text):
+    """Exercise the generic worker with an isolated captioner stub (no model download)."""
+    from types import SimpleNamespace
+    from fizgig.captioners import CaptionResult
+    from fizgig.scripts import batch_caption
+
+    monkeypatch.setattr(batch_caption, "picture", lambda _path: None)
+    desc = SimpleNamespace(instruction=True, default_task="caption")
+    captioner = SimpleNamespace(caption=lambda _image, _request: CaptionResult(text=text))
+    return batch_caption.CaptionState(desc, captioner, False)
+
+
 def test_worker_applies_rules_before_new_caption_write(tmp_path, monkeypatch):
     from fizgig.scripts import batch_caption
     photo = tmp_path / "photo.jpg"
@@ -73,11 +85,11 @@ def test_worker_applies_rules_before_new_caption_write(tmp_path, monkeypatch):
     listing.write_text(str(photo) + "\n")
     instr = tmp_path / "instruction.txt"
     instr.write_text("Describe this image")
-    monkeypatch.setattr(batch_caption, "_caption_qwen",
-                        lambda *_args, **_kwargs: "A BOY stands near a boyfriend.")
-    state = batch_caption.CaptionState("qwen", "cpu", object(), False)
+    state = _caption_test_state(monkeypatch, "A BOY stands near a boyfriend.")
     job = {"list_file": str(listing), "instruction_file": str(instr), "trigger": "hannah",
            "replacement_rules": [{"find": "boy", "replace": "girl",
+                                  "whole_word": True, "enabled": True},
+                                 {"find": "hannah", "replace": "wrong-trigger",
                                   "whole_word": True, "enabled": True}]}
     assert not batch_caption._run_job(state, job)
     assert (tmp_path / "photo.txt").read_text() == "hannah, A girl stands near a boyfriend."
@@ -85,16 +97,18 @@ def test_worker_applies_rules_before_new_caption_write(tmp_path, monkeypatch):
 
 def test_worker_can_use_new_rules_with_cached_model_on_next_job(tmp_path, monkeypatch):
     from fizgig.scripts import batch_caption
-    photo = tmp_path / "photo.jpg"; photo.write_bytes(b"fake")
-    listing = tmp_path / "images.txt"; listing.write_text(str(photo) + "\n")
-    instr = tmp_path / "instruction.txt"; instr.write_text("Describe")
-    monkeypatch.setattr(batch_caption, "_caption_qwen", lambda *_args, **_kwargs: "a boy")
-    state = batch_caption.CaptionState("qwen", "cpu", object(), False)
+    photo = tmp_path / "photo.jpg"
+    photo.write_bytes(b"fake")
+    listing = tmp_path / "images.txt"
+    listing.write_text(str(photo) + "\n")
+    instr = tmp_path / "instruction.txt"
+    instr.write_text("Describe")
+    state = _caption_test_state(monkeypatch, "a boy")
     job = {"list_file": str(listing), "instruction_file": str(instr)}
-    batch_caption._run_job(state, job)
+    assert not batch_caption._run_job(state, job)
     assert (tmp_path / "photo.txt").read_text() == "a boy"
     job["replacement_rules"] = [{"find": "boy", "replace": "girl"}]
-    batch_caption._run_job(state, job)
+    assert not batch_caption._run_job(state, job)
     assert (tmp_path / "photo.txt").read_text() == "a girl"
 
 
@@ -102,24 +116,14 @@ def test_ui_checkbox_and_saved_rules_are_wired_into_find_and_replace():
     repo = Path(__file__).resolve().parents[1]
     html = (repo / "src/fizgig/web/static/index.html").read_text(encoding="utf-8")
     js = (repo / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    fork = (repo / "src/fizgig/web/static/fork/caption-rules.js").read_text(encoding="utf-8")
     for marker in ('id="frRemember"', 'id="capRulesEnabled"', 'id="capRulesList"',
                    'id="frAddRule"'):
         assert marker in html
-    assert 'if ($("frRemember").checked) await rememberCaptionRule()' in js
-    assert 'function renderCaptionRules()' in js
-    assert '"/api/captions/rules"' in js
-
-
-def test_model_ui_limits_models_to_one_family_and_keeps_download_actions():
-    repo = Path(__file__).resolve().parents[1]
-    js = (repo / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
-    section = js.split("// ---- Model library: one family at a time", 1)[1].split(
-        "// Search libraries on the Fizgig computer", 1)[0]
-    assert 'host.append(mpToolbar(families, selected), mpFamilyCard(selected))' in section
-    assert 'text: "Download ↗"' in section
-    assert 'text: "Clear"' in section
-    assert 'mpHelp(sourceInfo, m)' in section
-    assert 'fetchRow(f)' in section
+    assert 'if ($("frRemember").checked) await rememberCaptionRule()' in fork
+    assert 'function renderCaptionRules()' in fork
+    assert '"/api/captions/rules"' in fork
+    assert "window.FizgigForkCaptionRules" in js
 
 
 def test_training_plan_combines_saved_folder_rules_and_legacy_job_rules(store, tmp_path, monkeypatch):

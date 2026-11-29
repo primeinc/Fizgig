@@ -4,7 +4,7 @@ import subprocess
 
 
 def test_model_verify_row_runs_in_javascript_without_reference_errors():
-    app_path = Path(__file__).resolve().parents[1] / "src/fizgig/web/static/app.js"
+    app_path = Path(__file__).resolve().parents[1] / "src/fizgig/web/static/fork/model-library.js"
     node = r"""
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -33,7 +33,7 @@ const api = async (path) => {
 };
 const mpRow = vm.runInNewContext("(" + source.slice(start, end) + ")", {
   el, S, api, Promise, encodeURIComponent, setTimeout: (f) => setImmediate(f),
-  mpStat: () => ({exists: true, directory: false, bytes: 1048576}),
+  mpStat: () => ({exists: true, ready: true, directory: false, bytes: 1048576}),
   mpChip: (label) => ({tag: "chip", label}),
   mpSize: () => "1 MiB", mpHelp: () => ({tag: "help"}),
   MP_ROLES: {dit: "DiT"}, pick() {},

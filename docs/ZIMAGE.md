@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-Z-Image Turbo is Tongyi-MAI's 6B photo model: 8 steps, no CFG, and one of the most-used image models in ComfyUI. Fizgig trains on Turbo itself, the model you generate with, with Fizgig's own training adapter keeping its 8-step look intact while your LoRA learns: LoRAs, LoKRs and slider LoRAs from a 12 GB card, and full fine-tunes from 16 GB. Every workbench tool works on it: Studio with Turbo Preview, LoRA Royale, the Profiler and Extract. Saved LoRAs load in ComfyUI's standard LoRA loader.
+Z-Image Turbo is Tongyi-MAI's 6B photo model: 8 steps, no CFG, and one of the most-used image models in ComfyUI. Fizgig trains on Turbo itself, the model you generate with, with Fizgig's own training adapter keeping its 8-step look intact while your LoRA learns: LoRAs, LoKRs and slider LoRAs from a 12 GB card, and full fine-tunes from 16 GB. Every workbench tool works on it: Studio with Reuse unchanged blocks, LoRA Royale, the Profiler and Extract. Saved LoRAs load in ComfyUI's standard LoRA loader.
 
 Z-Image Turbo support is marked experimental.
 
@@ -34,13 +34,13 @@ A LoRA trained on Turbo the usual way undoes the distillation that makes it fast
 
 ## Presets
 
-Every preset trains 30 epochs with AdamW, EMA 0.98 and the per-image loss watch, saving every epoch:
+Every preset trains 30 epochs with Muon (Style with CAME), EMA 0.98 and the per-image loss watch, saving every epoch:
 
 | Preset | Rank | Learning rate | Size | For |
 |---|---|---|---|---|
 | **Z-Image Turbo Fast** | 8 | Adaptive LR 2e-4 to 4e-4 | 0.25 MP | Characters and most LoRAs, quickest to a likeness |
 | **Z-Image Turbo Standard** | 16 | Adaptive LR 1e-4 to 2e-4 | 0.5 MP | Bigger or more varied datasets |
-| **Z-Image Turbo Style** | 16 | Flat 1.5e-4 | 0.5 MP | Styles |
+| **Z-Image Turbo Style** | 16 | Flat 5e-5, CAME | 0.5 MP | Styles |
 | **Z-Image Turbo Slider** | 8 | Flat 2e-4 | 0.5 MP | Slider LoRAs |
 | **Z-Image Turbo Fine-tune** | — | 5e-5 | 0.5 MP | A full fine-tune (10 rotations) |
 | **Z-Image Turbo Fine-tune Strong** | — | 1e-4 | 0.5 MP | A fine-tune that should move the model further, such as a strong style |
@@ -66,7 +66,7 @@ The **text encoder** only runs while captions cache, before training starts. Wit
 
 ## Previews
 
-Previews render on Turbo itself: 8 steps, no CFG, shift 3, as the reference does. The Samples tab hides CFG and the negative prompt for Z-Image, since they do nothing without CFG. Studio and LoRA Royale follow the Samples tab's settings; Studio starts at 768, its default size, and **Turbo Preview** makes late-block tweaks near-instant.
+Previews render on Turbo itself: 8 steps, no CFG, shift 3, as the reference does. The Samples tab hides CFG and the negative prompt for Z-Image, since they do nothing without CFG. Studio and LoRA Royale follow the Samples tab's settings; Studio starts at 768, its default size, and **Reuse unchanged blocks** makes late-block tweaks near-instant.
 
 ## Slider LoRAs
 

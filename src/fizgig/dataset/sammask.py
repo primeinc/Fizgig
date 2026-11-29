@@ -13,6 +13,7 @@ from PIL import Image
 
 from fizgig.dataset.automask import pictures
 from fizgig.dataset.masks import MASK_SUFFIX, MIN_COVER, mask_for
+from fizgig.utils.image import flatten
 from fizgig.utils.upright import upright
 from fizgig.utils import hf_public
 
@@ -165,7 +166,10 @@ def make_folder(folder, include, exclude, path, *, overwrite=False, subject=None
 def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, log):
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)
+    from fizgig.dataset.masks import stop_here
     for i, p in enumerate(pics, 1):
+        if stop_here(i, len(pics), counts):
+            break
         name = os.path.basename(p)
         out = os.path.join(folder, os.path.splitext(name)[0] + MASK_SUFFIX + ".png")
         old = mask_for(p)
@@ -174,7 +178,7 @@ def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, lo
             continue
         try:
             with Image.open(p) as im:
-                img = upright(im).convert("RGB")      # as training reads it
+                img = flatten(upright(im))            # a see-through picture on white, not its hidden colour
         except Exception as e:
             log(f"  {name}: can't be read ({e}) - skipped\n")
             counts["skipped"] += 1
@@ -236,7 +240,7 @@ def _preview(seg, pics, include, exclude, side):
     out = []
     for p in pics:
         with Image.open(p) as im:
-            img = upright(im).convert("RGB")
+            img = flatten(upright(im))
         m, _ = picture_mask(seg, img, include, exclude)
         a = np.asarray(img).astype(np.float32)
         tint = np.array([90, 170, 255], np.float32)

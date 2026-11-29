@@ -20,7 +20,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from fizgig.families.driver import FamilyDriver, prior_base, weighted_loss, with_prior
+from fizgig.families.driver import FamilyDriver, picture_losses, prior_base, weighted_loss, with_prior
 
 DTYPE = torch.bfloat16
 HELPER = "circlestone-labs/Anima-Base-v1.0-Diffusers"   # tokenizers + the Qwen3 config (helper_files)
@@ -58,19 +58,30 @@ def _batched(key, v):
     return v if v.dim() == (3 if key == "qwen" else 2) else v[None]
 
 
+def _t5_tokenizer():
+    """The T5 vocabulary straight from its tokenizer.json (its post-processor appends </s>): the repo's
+    tokenizer_config.json is written by a newer transformers than Fizgig pins and does not load in it."""
+    from transformers import PreTrainedTokenizerFast
+    from fizgig.utils.hf_cache import cached_file
+    return PreTrainedTokenizerFast(tokenizer_file=cached_file(HELPER, "t5_tokenizer/tokenizer.json"),
+                                   eos_token="</s>", pad_token="<pad>", unk_token="<unk>")
+
+
+def _tokenizers():
+    """(Qwen tokenizer, T5 tokenizer) from the cached helper files (the model download fetches them), the Hub only
+    when they aren't cached: a plain from_pretrained asks the Hub on every load, so caching needed the internet (#397)."""
+    from transformers import AutoTokenizer
+    from fizgig.utils.hf_cache import from_pretrained_cache_first
+    return from_pretrained_cache_first(AutoTokenizer, HELPER, subfolder="tokenizer"), _t5_tokenizer()
+
+
 class _TextEncoder:
     """Qwen3 0.6B (base) from its single file, with the Qwen and T5 tokenizers."""
 
     def __init__(self, path, device):
         from safetensors.torch import load_file
-        from fizgig.utils import hf_public
-        from transformers import AutoTokenizer, PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
-        self.tok = AutoTokenizer.from_pretrained(HELPER, subfolder="tokenizer")
-        # the T5 vocabulary straight from its tokenizer.json (its post-processor appends </s>): the repo's
-        # tokenizer_config.json is written by a newer transformers than Fizgig pins and does not load in it
-        self.t5 = PreTrainedTokenizerFast(tokenizer_file=hf_public.download(
-            repo_id=HELPER, filename="t5_tokenizer/tokenizer.json"),
-                                          eos_token="</s>", pad_token="<pad>", unk_token="<unk>")
+        from transformers import Qwen3Config, Qwen3Model
+        self.tok, self.t5 = _tokenizers()
         model = Qwen3Model(Qwen3Config(**QWEN3_06B))
         sd = {k[len("model."):] if k.startswith("model.") else k: v for k, v in load_file(path).items()}
         missing, unexpected = model.load_state_dict(sd, strict=False)
@@ -193,6 +204,33 @@ class AnimaDriver(FamilyDriver):
             loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1).flatten(1), mw, w)
         return loss, {"t": float(t.mean())}
 
+    def stack_conds(self, conds):
+        """Batch Size above 1: every picture's own caption, kept apart - each goes through the LLM adapter alone and
+        comes out the fixed 512 tokens the DiT takes (_context), so a batch never pads a caption."""
+        return {"items": conds}
+
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+        """Batch Size above 1: each picture's t and noise drawn as training_loss draws them, picture by picture, its
+        context made alone, one DiT call for them all; the MSE (and a mask's per-picture weights) is their mean."""
+        x0 = latents.float()
+        if x0.dim() == 4:
+            x0 = x0.unsqueeze(2)                                                    # (B, 16, 1, h, w)
+        ts, noises = [], []
+        for i in range(x0.shape[0]):
+            t = torch.sigmoid(torch.randn(1, generator=generator))
+            ts.append(min_t + (max_t - min_t) * t)
+            noises.append(torch.randn(x0[i:i + 1].shape, generator=generator))
+        t, noise = torch.cat(ts).to(x0.device), torch.cat(noises).to(x0.device)
+        tb = t.view(-1, 1, 1, 1, 1)
+        xt = (1 - tb) * x0 + tb * noise
+        ctx = torch.cat([self._context(dit, c, x0.device) for c in cond["items"]])
+        mask = torch.zeros(xt.shape[0], 1, xt.shape[-2], xt.shape[-1], device=xt.device, dtype=DTYPE)
+        pred = dit.forward_mini_train_dit(xt.to(DTYPE), t.to(xt.device, DTYPE)[:, None], ctx,
+                                          padding_mask=mask).float()
+        mw = None if loss_mask is None else loss_mask.float().to(x0.device).flatten(1)
+        per = picture_losses((pred - (noise - x0)).pow(2).mean(dim=1).flatten(1), mw)
+        return per.mean(), {"t": float(t.mean()), "per": per, "ts": [float(v) for v in t]}
+
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         x0 = latents.float()
         if x0.dim() == 4:
@@ -202,6 +240,21 @@ class AnimaDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator).to(x0.device)
         tb = t.view(-1, 1, 1, 1, 1)
         return {"xt": (1 - tb) * x0 + tb * noise, "t": t}
+
+    def map_target(self, latents, state):
+        """The target at this state (training maps): noise - x0, with the frame axis noise_latents adds."""
+        x0 = latents.float()
+        x0 = x0.unsqueeze(2) if x0.dim() == 4 else x0
+        return (state["xt"].float() - x0.to(state["xt"].device)) / state["t"].float().view(-1, 1, 1, 1, 1)
+
+    def trigger_tokenizer(self):
+        """The DiT's text keys are the LLM adapter's T5 tokens of the raw caption, one for one."""
+        if getattr(self, "_t5_fast", None) is None:
+            self._t5_fast = _t5_tokenizer()
+        return self._t5_fast
+
+    def trigger_text(self, tokenizer, caption):
+        return caption, ""                       # the caption as it is: no template
 
     def predict(self, dit, state, cond):
         return self._velocity(dit, state["xt"], state["t"], cond)

@@ -2,7 +2,7 @@
 
 Train on the part of each picture that matters: the person, not the room around them. A black-and-white mask beside a picture says which part counts. White is trained fully, grey partly, and black only as much as you choose. The picture itself still trains whole, so the LoRA sees your subject in their scene; it just stops copying the scene.
 
-It works for Klein, Krea 2, Qwen Image 2.1, Flux 3, MOSS-Image, Z-Image, SDXL and Anima (photos; not clips or songs).
+It works for Klein, Krea 2, Qwen Image 2.1, Flux 3, MOSS-Image, Z-Image, SDXL, Anima and MiniMax H3 (photos; not clips or songs).
 
 In our tests of character LoRAs, masks significantly raised both the best likeness a run reached, by eye and in likeness scores, and how quickly it got there, on every recent model. It seems especially effective on MOSS-Image with its default Clean-end share, Slide.
 
@@ -64,6 +64,8 @@ beach-masklabel.png
 ```
 
 Paint white over what you want learned and black over the rest; grey for in between and soft edges. A mask smaller than its picture is fine (it's stretched to fit), as is one painted white on a transparent layer (transparent counts as black). Other trainers that use this naming make masks that work as they are.
+
+Fizgig paints them too, on the Image Prep tab's masks card: **Edit masks**, whose **Keep these settings…** stores the tool and its Size, Softness and Strength in slot 1, 2 or 3 — press the number, or hit 1, 2 or 3, to take them back. They start as Brush, Eraser and SAM click at the values the sliders ship with, and are kept in this browser.
 
 ### …check a mask?
 

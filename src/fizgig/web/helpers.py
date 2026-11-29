@@ -50,6 +50,13 @@ def _dir(*p):
     return os.path.join(user_data.USER_DATA, "helper", *p)
 
 
+def _glob(folder, *pattern):
+    """glob.glob in a folder whose own path may hold [ ] * or ? (a training or output folder named "photos [v2]", or
+    Fizgig installed under one): only `pattern` is a pattern. Unescaped, such a folder matched nothing, so Move a run
+    and a helper share sent none of its files."""
+    return glob.glob(os.path.join(glob.escape(folder), *pattern))
+
+
 def _write(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path + ".tmp", "w", encoding="utf-8") as f:
@@ -134,16 +141,27 @@ def _needs(desc, job, prefs):
     s = _srv()
     from fizgig.families import launch
     out = []
-    for role in ("dit", "vae") if job.get("conds") else ("dit", "vae", "text_encoder"):
-        f = next((m for m in desc.model_files if m.role == role), None)
+    ck = job.get("checkpoint") if isinstance(job.get("checkpoint"), dict) else None
+    if ck:      # a round on the family's preview checkpoint (#339): that file and the VAE (the encodings come with it)
+        f = next((m for m in desc.model_files if m.pref_key == ck.get("pref_key")), None)
         if f is not None:
             out.append((f.label, s.pref_path(prefs, f.pref_key), f))
+        roles = ("vae",)
+    else:
+        roles = ("dit", "vae") if job.get("conds") else ("dit", "vae", "text_encoder")
+    for role in roles:
+        f = next((m for m in desc.model_files if m.role == role), None)
+        if f is not None:
+            p = s.pref_path(prefs, f.pref_key)
+            if not p and not f.required and getattr(f, "inside", ""):
+                continue                 # left empty: read from the file it's inside (SDXL's checkpoint)
+            out.append((f.label, p, f))
     sp = desc.preview_speed()
     if sp is not None and float(job.get("turbo") or 0) > 0 and sp.pref_key:
         f = next((m for m in desc.model_files if m.pref_key == sp.pref_key), None)
         out.append((sp.name, s.pref_path(prefs, sp.pref_key), f))
     lk = desc.preview_look()
-    if lk is not None and float(job.get("look") or 0) > 0:
+    if lk is not None and float(job.get("look") or 0) > 0 and not ck:
         out.append((lk.label, launch.look_path(desc, {"models": {lk.pref_key: s.pref_path(prefs, lk.pref_key)}}), lk))
     return out
 
@@ -242,6 +260,15 @@ def submit(body):
     for k in ("lora", "context", "conds"):
         if body.get(k) and have(body[k])["size"] < 0:
             raise ValueError(f"The {k} file didn't arrive: send it again.")
+    kfs = body.get("keyframes") if isinstance(body.get("keyframes"), dict) else {}
+    for kf, name in kfs.items():                                   # First / Last frame (#376)
+        if kf not in ("first", "last") or not _SAFE.match(str(name)) or have(name)["size"] < 0:
+            raise ValueError("A first / last frame picture didn't arrive: send it again.")
+    job["keyframes"] = {kf: _dir("files", name) for kf, name in kfs.items()}
+    refs = body.get("references") if isinstance(body.get("references"), list) else []
+    if any(not _SAFE.match(str(n)) or have(n)["size"] < 0 for n in refs):
+        raise ValueError("A reference picture didn't arrive: send it again.")
+    job["references"] = [_dir("files", n) for n in refs]
     prefs = s.load_prefs()
     paths = {lab: p for lab, p, _f in _needs(desc, job, prefs)}
     roles = {f.role if f is not None else "": p for _lab, p, f in _needs(desc, job, prefs)}
@@ -253,6 +280,11 @@ def submit(body):
                        "look_lora": paths.get(lk.label) if lk is not None else None,
                        "context": _dir("files", body["context"]) if body.get("context") else None},
              "context_strength": (job.get("context") or [None, 1.0])[1]}
+    ck = job.get("checkpoint") if isinstance(job.get("checkpoint"), dict) else None
+    if ck:          # the worker loads the preview checkpoint instead of the base, the epoch's LoRA rides on it
+        f = next((m for m in desc.model_files if m.pref_key == ck.get("pref_key")), None)
+        setup["checkpoint"] = {"path": s.pref_path(prefs, f.pref_key) if f is not None else None,
+                               "int8": bool(ck.get("int8"))}
     if not setup["paths"]["speed_lora"] and sp is not None:      # this round has no Turbo: keep the worker's
         setup["paths"]["speed_lora"] = s.pref_path(prefs, sp.pref_key) if sp.pref_key and os.path.isfile(
             s.pref_path(prefs, sp.pref_key) or "") else None
@@ -273,7 +305,7 @@ def submit(body):
 def _tidy(hours=6):
     """Files and pictures of jobs whose lead went away mid-round, once they're old."""
     old = time.time() - hours * 3600
-    for p in glob.glob(_dir("files", "*")) + glob.glob(_dir("out", "*")):
+    for p in _glob(_dir("files"), "*") + _glob(_dir("out"), "*"):
         try:
             if os.path.getmtime(p) < old:
                 shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.remove(p)
@@ -317,7 +349,7 @@ def drop(jid, lora=""):
         with _wlock:
             d = _w["dir"]
         if d:
-            for p in glob.glob(os.path.join(d, jid + ".*")):
+            for p in _glob(d, jid + ".*"):
                 try:
                     os.remove(p)
                 except OSError:
@@ -1048,7 +1080,7 @@ def _dispatch(hs):
     h, lv = _preview_helper(hs)
     if any(time.time() - i["at"] < 20 for i in _inbound.values()):
         return                              # a computer that connected in takes the rounds itself (pull)
-    rounds = sorted(glob.glob(os.path.join(out_dir, HELPER_ROUNDS, "*", "round.json"))) if out_dir else []
+    rounds = sorted(_glob(out_dir, HELPER_ROUNDS, "*", "round.json")) if out_dir else []
     if rounds and not h:
         # a round already handed to a helper still goes to it once it's ready, its Previews switch off or not: the
         # switch is for new rounds, and the trainer went on without this one, so nothing else would render it
@@ -1081,7 +1113,7 @@ def _send_round(h, lv, rd, out_dir, run):
     if job.get("compare"):
         _lead["compare"] = False
     c = Client(h["url"], h.get("cookie", ""))
-    queued = len(glob.glob(os.path.join(os.path.dirname(rd), "*", "round.json"))) - 1
+    queued = len(_glob(os.path.dirname(rd), "*", "round.json")) - 1
     act = lambda **a: lv.__setitem__("activity", {"run": run, "epoch": epoch, "queued": queued, **a})
     tag = hashlib.sha1(f"{socket.gethostname()}|{out_dir}|{job['output_name']}".encode()).hexdigest()[:8]
     # the model files first: a helper without them fetches them itself, and the round waits for them
@@ -1112,7 +1144,20 @@ def _send_round(h, lv, rd, out_dir, run):
     if os.path.isfile(os.path.join(rd, "conds.pt")):
         conds = f"{tag}-e{epoch:06d}-conds.pt"
         _send_file(c, os.path.join(rd, "conds.pt"), conds, lambda frac: None)
-    r = c.call("/api/helper/submit", {"job": job, "lora": lora, "context": ctx, "conds": conds}, timeout=60)
+    kfs = {}
+    for kf, name in (job.get("keyframes") or {}).items():         # First / Last frame (#376): the round's pictures
+        src = os.path.join(rd, str(name))
+        if os.path.isfile(src):
+            kfs[kf] = f"{tag}-e{epoch:06d}-{os.path.basename(src)}"
+            _send_file(c, src, kfs[kf], lambda frac: None)
+    refs = []
+    for name in job.get("references") or []:                         # the Reference base's pictures (#376)
+        src = os.path.join(rd, str(name))
+        if os.path.isfile(src):
+            refs.append(f"{tag}-e{epoch:06d}-{os.path.basename(src)}")
+            _send_file(c, src, refs[-1], lambda frac: None)
+    r = c.call("/api/helper/submit", {"job": job, "lora": lora, "context": ctx, "conds": conds, "keyframes": kfs,
+                                      "references": refs}, timeout=60)
     if r.get("models"):
         return
     jid, t0 = r["job"], time.time()
@@ -1123,7 +1168,7 @@ def _send_round(h, lv, rd, out_dir, run):
             break
         if st["state"] == "rendering" and not ahead:     # the next round's files go up while this one renders
             ahead = True
-            nxt = sorted(p for p in glob.glob(os.path.join(os.path.dirname(rd), "*", "round.json"))
+            nxt = sorted(p for p in _glob(os.path.dirname(rd), "*", "round.json")
                          if os.path.dirname(p) > rd)
             if nxt:
                 nd = os.path.dirname(nxt[0])
@@ -1149,14 +1194,15 @@ def _send_round(h, lv, rd, out_dir, run):
     os.makedirs(sample_dir, exist_ok=True)
     got = []
     for name in st.get("files") or []:
-        if not _SAFE.match(str(name)) or not name.endswith(".png"):
-            continue                         # only a plain picture name, never a path
+        if not _SAFE.match(str(name)) or not name.endswith((".png", ".mp4", ".wav")):
+            continue                         # a plain preview file name (a clip's still, clip, sound), never a path
         data = c.call(f"/api/helper/file?job={jid}&name={urllib.parse.quote(name)}", timeout=120)
         tmp = os.path.join(sample_dir, name + ".part")
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, os.path.join(sample_dir, name))
-        got.append(os.path.join(sample_dir, name))
+        if name.endswith(".png"):
+            got.append(os.path.join(sample_dir, name))
     c.call("/api/helper/drop", {"job": jid, "lora": lora})
     if conds:
         c.call("/api/helper/drop", {"job": "", "lora": conds})
@@ -1211,7 +1257,7 @@ def _rounds_run():
         try:
             for r in (_srv().history.runs() or [])[:20]:
                 d = r.get("output_dir") or ""
-                if d and glob.glob(os.path.join(d, HELPER_ROUNDS, "*", "round.json")):
+                if d and _glob(d, HELPER_ROUNDS, "*", "round.json"):
                     _lead["last_run"] = (d, r.get("lora") or "")
                     break
         except Exception:
@@ -1241,7 +1287,7 @@ def pull(body):
     out_dir, run = _rounds_run()
     if not out_dir:
         return {"run": ""}
-    for rj in sorted(glob.glob(os.path.join(out_dir, HELPER_ROUNDS, "*", "round.json"))):
+    for rj in sorted(_glob(out_dir, HELPER_ROUNDS, "*", "round.json")):
         rd = os.path.dirname(rj)
         taken = _read(os.path.join(rd, "taken.json"), {})
         if taken and (taken.get("by") != name and time.time() - taken.get("at", 0) < 600):
@@ -1280,7 +1326,7 @@ def finish(name, ok, error=""):
         if job.get("compare"):
             _lead["compare"] = False
             lv = {}
-            _compare(lv, job, sorted(glob.glob(os.path.join(rd, "theirs", "*.png"))))
+            _compare(lv, job, sorted(_glob(rd, "theirs", "*.png")))
             for i in _inbound.values():
                 if time.time() - i["at"] < 20:
                     i["check_stat"] = lv.get("check_stat", "")
@@ -2088,6 +2134,12 @@ def _trim(src, dst):
     """A text cache file with only the tokens its masks mark, the original lengths kept to pad it back. False for a
     file with no mask (a latent)."""
     from safetensors import safe_open
+
+    from fizgig.dataset import compact_text
+    if compact_text.is_compact(src):          # already only its real tokens: sent as it is, read back as it is
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
+        return True
     with safe_open(src, "pt") as f:
         keys = list(f.keys())
         masks = [k for k in keys if k.endswith("__attention_mask")]
@@ -2164,7 +2216,7 @@ def _cache_prep_work(p, out_dir, run, setup):
             trim = os.path.join(out_dir, SHARE_DIR, "trimmed")
             shutil.rmtree(trim, ignore_errors=True)
             for i, cd in enumerate(setup.get("cache_dirs") or []):
-                for src in glob.glob(os.path.join(cd, "*.safetensors")):
+                for src in _glob(cd, "*.safetensors"):
                     _trim(src, os.path.join(trim, str(i), os.path.basename(src)))
         # each set in one file (sent in pieces like a LoRA): hundreds of small files would cost two round trips each
         for kind, items in (("folder", _share_folder_files(setup)), ("cache", _share_cache_files(setup, {"trim": trim}))):
@@ -2187,7 +2239,7 @@ def _share_folder_files(setup):
     out = []
     for n, ds in enumerate(toml.loads(setup.get("dataset_config") or "").get("datasets") or []):
         d, cap = ds.get("image_directory") or "", (ds.get("caption_extension") or ".txt").lower()
-        for p in sorted(glob.glob(os.path.join(d, "*"))):
+        for p in sorted(_glob(d, "*")):
             if os.path.isfile(p) and os.path.splitext(p)[1].lower() in exts | {cap}:
                 out.append((f"m{n}", p))
     return out
@@ -2207,7 +2259,7 @@ def _share_cache_files(setup, prep):
         d, cap = ds.get("image_directory") or "", (ds.get("caption_extension") or ".txt").lower()
         keys = {os.path.splitext(f)[0] for f in os.listdir(d)
                 if os.path.splitext(f)[1].lower() not in (cap, ".json")} if d and os.path.isdir(d) else None
-        for p in sorted(glob.glob(os.path.join(cd, "*"))):
+        for p in sorted(_glob(cd, "*")):
             # cache names: <item>_<WxH>_<arch>.safetensors, <item>_<arch>_te.safetensors
             if keys is not None and "_".join(os.path.basename(p).split("_")[:-2]) not in keys:
                 continue
@@ -2251,7 +2303,7 @@ def _share_context(setup):
 
 def _unbundle(tag):
     """A set sent as one file, back into this computer's sent files (sh<tag>-<i>-<name>), as if sent one by one."""
-    for bp in glob.glob(_dir("files", f"sh{tag}-b-*")):
+    for bp in _glob(_dir("files"), f"sh{tag}-b-*"):
         with tarfile.open(bp) as tf:
             for m in tf.getmembers():
                 i, _, base = m.name.partition("/")
@@ -2358,12 +2410,26 @@ def _probe(family, shas):
         want = shas.get(stage)
         if not want:
             return {"ok": False, "why": "the run has no cache step for it", "files": files}
+        if want == shas.get("dit") and "dit" in files:
+            # made from the model's own file (SDXL's checkpoint holds its VAE and encoders): that file, never a
+            # separate VAE / encoder this computer has set (_same_as_dit, once the model is here)
+            files[stage] = {**files["dit"], "same_as": "dit"}
+            continue
         f, got = pick(role, want)
         if got is None:
             return {"ok": False, "files": files, "why": f"this run's {f.label if f else role} isn't one it can "
                                                         f"download (not in {desc.display_name}'s list of builds)"}
         files[stage] = got
     return {"ok": True, "files": files}
+
+
+def _same_as_dit(desc, specs, paths):
+    """The cache steps the lead made from the model's own file take this computer's copy of it."""
+    f = next((m for m in desc.model_files if m.role == "dit"), None)
+    dit = paths.get("dit") or (_srv().pref_path(_srv().load_prefs(), f.pref_key) if f is not None else "")
+    for stage, spec in specs.items():
+        if spec.get("same_as") == "dit" and not paths.get(stage) and dit:
+            paths[stage] = dit
 
 
 _gets = {}                         # repo/path -> this computer fetching a build for a share: {state, error}
@@ -2436,7 +2502,7 @@ def _make_cache(tag, d, desc, cfg, stages, paths=None):
                                      stderr=subprocess.STDOUT, cwd=s.BASE_DIR, env=env, **_NO_WINDOW)
                 while p.poll() is None:
                     pat = "*_te.safetensors" if st["stage"] == "text" else "*[0-9]x[0-9]*.safetensors"
-                    m["done"] = sum(len(glob.glob(os.path.join(ds["cache_directory"], pat))) for ds in cfg["datasets"])
+                    m["done"] = sum(len(_glob(ds["cache_directory"], pat)) for ds in cfg["datasets"])
                     time.sleep(2)
             if p.returncode:
                 with open(logp, encoding="utf-8", errors="replace") as f:
@@ -2501,6 +2567,8 @@ def _share_start(body):
     m = models(desc.key, {"conds": not make or "text" in paths, "turbo": 0, "look": 0}, fetch=True)
     if m["missing"]:
         return {"models": m}
+    if make:
+        _same_as_dit(desc, specs, paths)
     old = _sw.get(tag)
     if old and old["proc"].poll() is None:
         return {"ok": True, "dir": old["dir"]}
@@ -2524,7 +2592,7 @@ def _share_start(body):
     def take(prefix, into, fix=os.replace):
         """The files sent as sh<tag>-<prefix>-*, under their own names, into a folder here."""
         os.makedirs(into, exist_ok=True)
-        for p in glob.glob(_dir("files", f"sh{tag}-{prefix}-*")):
+        for p in _glob(_dir("files"), f"sh{tag}-{prefix}-*"):
             real = names.get(os.path.basename(p)) or os.path.basename(p)[len(f"sh{tag}-{prefix}-"):]
             if os.path.basename(real) != real or real.startswith("."):
                 continue
@@ -2537,7 +2605,7 @@ def _share_start(body):
             ds["cache_directory"] = os.path.join(d, f"cache{n}").replace("\\", "/")
             os.makedirs(ds["cache_directory"], exist_ok=True)
         made = _made[tag] = {"state": "working", "stage": "latents", "done": 0, "cfg": cfg, "lead": lead,
-                             "total": sum(len(glob.glob(os.path.join(ds["image_directory"], "*"))) for ds in
+                             "total": sum(len(_glob(ds["image_directory"], "*")) for ds in
                                           cfg.get("datasets") or []) // 2 or 1}
         threading.Thread(target=_make_cache, args=(tag, d, desc, cfg, make, paths), daemon=True).start()
     if made is not None:
@@ -2556,7 +2624,7 @@ def _share_start(body):
             take(i, os.path.join(d, f"cache{i}"), _untrim)
             ds["cache_directory"] = os.path.join(d, f"cache{i}").replace("\\", "/")
             ds["image_directory"] = os.path.join(d, "no_images").replace("\\", "/")
-            if glob.glob(_dir("files", f"sh{tag}-k{i}-*")):        # masked training: the masks came with the cache
+            if _glob(_dir("files"), f"sh{tag}-k{i}-*"):        # masked training: the masks came with the cache
                 take(f"k{i}", os.path.join(d, f"masks{i}"))
                 ds["mask_directory"] = os.path.join(d, f"masks{i}").replace("\\", "/")
     jobs = os.path.join(d, "jobs")
@@ -2585,7 +2653,7 @@ def _share_start(body):
         elif flag == "--training_adapter":
             vals = [role("training_adapter")]
         elif flag == "--context_lora_path":       # sent with the run's files (sh<tag>-c-*), kept in the share folder
-            ctx = glob.glob(_dir("files", f"sh{tag}-c-*"))
+            ctx = _glob(_dir("files"), f"sh{tag}-c-*")
             if ctx:
                 os.replace(ctx[0], os.path.join(d, "context.safetensors"))
             if not os.path.isfile(os.path.join(d, "context.safetensors")):
@@ -2672,14 +2740,14 @@ def _share_tidy(keep):
     those of a worker still running."""
     live = ({keep} | {t for t, w in _sw.items() if w["proc"].poll() is None}
             | {t for t, m in _made.items() if m.get("state") == "working"})
-    for p in glob.glob(_dir("files", "sh*")):
+    for p in _glob(_dir("files"), "sh*"):
         m = re.match(r"sh([a-f0-9]{6,16})-", os.path.basename(p))
         if m and m.group(1) not in live:
             try:
                 os.remove(p)
             except OSError:
                 pass
-    for d in glob.glob(_dir("share", "*")):
+    for d in _glob(_dir("share"), "*"):
         if os.path.basename(d) not in live:
             shutil.rmtree(d, ignore_errors=True)
             _made.pop(os.path.basename(d), None)
@@ -2706,7 +2774,7 @@ def share_stop(tag):
             w["log"].close()
             os.makedirs(_dir("share_logs"), exist_ok=True)
             shutil.copyfile(os.path.join(w["dir"], "worker.log"), _dir("share_logs", f"{tag}.log"))
-            for old in sorted(glob.glob(_dir("share_logs", "*.log")), key=os.path.getmtime)[:-5]:
+            for old in sorted(_glob(_dir("share_logs"), "*.log"), key=os.path.getmtime)[:-5]:
                 os.remove(old)
         except OSError:
             pass
@@ -3005,7 +3073,7 @@ def _share_tick():
     _wait_set()                            # the flag is up: the trainer's first epoch goes to both
     lv["share_frac"] = st["frac"]
     # an epoch handed over and not yet sent: its start LoRA up, the job, then its result back
-    for jp in sorted(glob.glob(os.path.join(out_dir, SHARE_DIR, "*", "job.json"))):
+    for jp in sorted(_glob(out_dir, SHARE_DIR, "*", "job.json")):
         ed = os.path.dirname(jp)
         if ed in st["sent"] or any(os.path.exists(os.path.join(ed, n)) for n in (
                 "theirs.safetensors", "closed.json", "failed.json")):
@@ -3327,7 +3395,7 @@ def share_hello(body):
     prep = _cache_prep(out_dir, run, setup)
     if prep is None:
         return {"run": run, "tag": _share_tag(out_dir, run, setup), "preparing": True}
-    closed = [int(os.path.basename(os.path.dirname(p))) for p in glob.glob(os.path.join(out_dir, SHARE_DIR, "*", "closed.json"))
+    closed = [int(os.path.basename(os.path.dirname(p))) for p in _glob(out_dir, SHARE_DIR, "*", "closed.json")
               if os.path.basename(os.path.dirname(p)).isdigit()]
     entry = lambda make: [{"i": i, "name": os.path.basename(p), "size": os.path.getsize(p)}
                           for i, p in _share_send_list(setup, prep, make)]
@@ -3362,7 +3430,7 @@ def share_next(body):
     name = str(body.get("name") or "helper")[:60]
     out_dir, run = _run_now()
     launch = (_setup(out_dir, run) or {}).get("launch")
-    for jp in sorted(glob.glob(os.path.join(out_dir, SHARE_DIR, "*", "job.json"))) if out_dir else []:
+    for jp in sorted(_glob(out_dir, SHARE_DIR, "*", "job.json")) if out_dir else []:
         ed = os.path.dirname(jp)
         if any(os.path.exists(os.path.join(ed, n)) for n in ("theirs.safetensors", "closed.json", "failed.json"))                 or not os.path.exists(os.path.join(ed, "start.safetensors")):
             continue                       # back already, closed by the lead, or not this run's
@@ -3628,8 +3696,17 @@ MOVED_FILE = ".fizgig_moved.json"     # in the run's output folder here while it
 # the folders and files a run names besides its training folder: they go with it (dirs/<key>/<its name>/...,
 # files/<key>/<name>) and come back the same way, so every LoRA kind moves
 _MOVE_DIRS = ("FAMILY_CONCEPT_DIR", "FAMILY_CONCEPT_DIR3", "FAMILY_CONCEPT_DIR4", "FAMILY_EDIT_DIR",
-              "FAMILY_EDIT_EXTRAS_DIR", "FAMILY_SLIDER_DIR")
-_MOVE_FILES = ("FAMILY_EDIT_REF", "SAMPLE_REFERENCE", "METADATA_THUMBNAIL")
+              "FAMILY_EDIT_EXTRAS_DIR", "FAMILY_SLIDER_DIR", "FAMILY_REG_DIR")
+
+
+def _move_names(values, k):
+    """The run names this folder or file: set, not "off", and - the Subjects card's regularisation folder - with its
+    tick on (a path left in the greyed box neither goes with the run nor stops it moving)."""
+    if k == "FAMILY_REG_DIR" and not (values or {}).get("FAMILY_REG_ON"):
+        return False
+    return str((values or {}).get(k) or "").strip().lower() not in ("", "off")
+_MOVE_FILES = ("FAMILY_EDIT_REF", "SAMPLE_REFERENCE", "METADATA_THUMBNAIL",
+               "SAMPLE_FIRST_FRAME", "SAMPLE_LAST_FRAME")            # H3 previews' First / Last frame (#376)
 
 
 def _media_exts():
@@ -3644,7 +3721,7 @@ def _caption_ext(values):
 
 def _move_extras(values):
     """The run's other folders and files that are there: ({key: folder}, {key: file})."""
-    dirs = {k: str(values.get(k) or "").strip() for k in _MOVE_DIRS}
+    dirs = {k: str(values.get(k) or "").strip() for k in _MOVE_DIRS if _move_names(values, k)}
     files = {k: str(values.get(k) or "").strip() for k in _MOVE_FILES}
     files = {k: f for k, f in files.items() if f.lower() != "off"}      # Thumbnail "off": none, not a file
     return ({k: d for k, d in dirs.items() if d and os.path.isdir(d)},
@@ -3657,7 +3734,8 @@ def _run_subfolders(folder, values):
     training share as a sub-folder does."""
     from fizgig.families import launch
     subs = launch.subfolders(folder, (str(values.get("LORA_OUTPUT_DIR") or ""),
-                                      str(values.get("FAMILY_FT_REG_DIR") or ""))) \
+                                      str(values.get("FAMILY_FT_REG_DIR") or ""),
+                                      str(values.get("FAMILY_REG_DIR") or ""))) \
         if (values or {}).get("TRAIN_SUBFOLDERS") else []
     from fizgig.dataset import detail_crops
     if not detail_crops.is_on(folder):
@@ -3830,7 +3908,7 @@ def _mv_client():
     return Client(_mv["url"], (h or {}).get("cookie", "") or _mv.get("cookie", ""))
 
 
-def move_start(hid, now=False, home=True):
+def move_start(hid, now=False, home=True, batch=False):
     if _mv.get("state") in ("moving", "back", "moved"):
         raise ValueError("This run is already moving, or training elsewhere.")
     h = next((x for x in _helpers() if x.get("id") == hid), None)
@@ -3856,7 +3934,7 @@ def move_start(hid, now=False, home=True):
     v = dict(r["values"] or {})
     if desc is None or r["family"] == s.refmod.KEY or r["resume_mode"] == "ft" or s.form._kind(desc, v) == "finetune":
         raise ValueError("A fine-tune or a RefMod can't move: LoRA runs move (standard, edit and slider).")
-    gone = [k for k in _MOVE_DIRS + _MOVE_FILES if str(v.get(k) or "").strip().lower() not in ("", "off") and not (
+    gone = [k for k in _MOVE_DIRS + _MOVE_FILES if _move_names(v, k) and not (
         os.path.isdir(str(v[k]).strip()) if k in _MOVE_DIRS else os.path.isfile(str(v[k]).strip()))]
     if gone:
         raise ValueError(f"It names {str(v[gone[0]]).strip()}, which isn't on this computer any more, so it can't "
@@ -3864,8 +3942,10 @@ def move_start(hid, now=False, home=True):
     if now and running and not s.launch.latest_state(r["output_dir"], r["lora"]):
         raise ValueError("It hasn't saved yet, so it can't move now: move it at the end of this epoch instead.")
     _mv.clear()
+    batch = bool(batch) and not s.form.batch_blockers(desc, v)
     _mv.update(state="moving", hid=hid, to=h.get("name") or h["url"], url=h["url"], run=r["lora"],
-               out_dir=r["output_dir"], error="", text="Getting ready to move", progress=None, home=bool(home))
+               out_dir=r["output_dir"], error="", text="Getting ready to move", progress=None, home=bool(home),
+               batch=batch)
     threading.Thread(target=_move_work, args=(h, now), daemon=True, name="helpers-move").start()
     return {"ok": True}
 
@@ -3918,20 +3998,20 @@ def _move_pack(out_dir, name, state, folder, values):
     path = os.path.join(out_dir, SHARE_DIR, "move.tar")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with tarfile.open(path + ".tmp", "w") as tf:
-        for p in sorted(glob.glob(os.path.join(folder, "*"))):
+        for p in sorted(_glob(folder, "*")):
             b = os.path.basename(p)
             if os.path.isfile(p) and (os.path.splitext(b)[1].lower() in exts or
                                       (b.startswith("fizgig_") and b.endswith(".json"))):
                 tf.add(p, arcname=f"images/{b}")
         for rel, sub in _run_subfolders(folder, values):      # its sub-folders, when the run trains them
-            for p in sorted(glob.glob(os.path.join(glob.escape(sub), "*"))):
+            for p in sorted(_glob(sub, "*")):
                 b = os.path.basename(p)
                 if os.path.isfile(p) and (os.path.splitext(b)[1].lower() in exts or
                                           (b.startswith("fizgig_") and b.endswith(".json"))):
                     tf.add(p, arcname=f"images/{rel}/{b}")
         dirs, files = _move_extras(values)
         for k, d in dirs.items():
-            for p in sorted(glob.glob(os.path.join(d, "*"))):
+            for p in sorted(_glob(d, "*")):
                 b = os.path.basename(p)
                 if os.path.isfile(p) and (os.path.splitext(b)[1].lower() in exts or
                                           (b.startswith("fizgig_") and b.endswith(".json"))):
@@ -4010,6 +4090,7 @@ def _move_work(h, now):
         body = {"tag": tag, "family": fam, "values": values, "run": name, "state": os.path.basename(state),
                 "folder": os.path.basename(os.path.normpath(folder)) or "images", "lead": socket.gethostname(),
                 "precision": setup.get("precision") or "", "files": pr.get("files") or {},
+                "batch": bool(_mv.get("batch")),
                 "dirs": {k: _dir_name(d) for k, d in _move_extras(values)[0].items()},
                 "extra_files": {k: os.path.basename(f) for k, f in _move_extras(values)[1].items()}}
         _mv_say(f"{to} is getting the run ready")
@@ -4031,14 +4112,14 @@ def _move_work(h, now):
         _write(os.path.join(out_dir, MOVED_FILE), {"url": _mv["url"], "to": to, "tag": tag, "run": name,
                                                    "remote_out": a.get("output_dir") or "", "at": time.time(),
                                                    "family": fam, "values": values, "image_folder": folder,
-                                                   "home": bool(_mv.get("home"))})
+                                                   "home": bool(_mv.get("home")), "batch": int(a.get("batch") or 1)})
         _moved_record(_mv["url"], name, a.get("output_dir") or "", out_dir)
         if _mv.get("home"):                  # its checkpoints and previews come home as they're saved, queued
             _home_for_move(_mv["url"], out_dir)
         with s._lock:
             s._run["state"] = "moved"
         _mv.update(state="moved", tag=tag, remote_out=a.get("output_dir") or "", remote=None, family=fam,
-                   values=values, image_folder=folder)
+                   values=values, image_folder=folder, batch=int(a.get("batch") or 1))
         _mv_say(f"Training on {to} now, from {os.path.basename(state)}. Bring it back from the run card when you "
                 f"want it here again")
         threading.Thread(target=_move_watch, daemon=True, name="helpers-move-watch").start()
@@ -4092,7 +4173,8 @@ def move_restore(out_dir, name):
     _mv.clear()
     _mv.update(state="moved", to=m.get("to"), url=m.get("url"), tag=m.get("tag"), run=name, out_dir=out_dir,
                remote_out=m.get("remote_out"), remote=None, text=f"Training on {m.get('to')}", progress=None,
-               family=m.get("family"), values=m.get("values") or {}, image_folder=m.get("image_folder") or "")
+               family=m.get("family"), values=m.get("values") or {}, image_folder=m.get("image_folder") or "",
+               batch=int(m.get("batch") or 1))
     threading.Thread(target=_move_watch, daemon=True, name="helpers-move-watch").start()
     return True
 
@@ -4141,7 +4223,7 @@ def move_in(body):
         raise ValueError("Bad tag.")
     rec = _mvin_load().get(tag)
     if rec and rec.get("started"):
-        return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"]}
+        return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"], "batch": rec.get("batch", 1)}
     with s._lock:
         busy = s._run["proc"] is not None and s._run["proc"].poll() is None or s._run["state"] in ("starting", "running")
         paused = s._run["state"] == "paused"
@@ -4163,15 +4245,17 @@ def move_in(body):
                 return {"models": wait}
             paths[stage] = got
     try:
-        turbo = float(str(v.get("FAMILY_TURBO_STRENGTH") or 0).strip() or 0)
+        from fizgig.families.form import turbo_ticked_off
+        turbo = 0.0 if turbo_ticked_off(desc, v) else float(str(v.get("FAMILY_TURBO_STRENGTH") or 0).strip() or 0)
     except ValueError:
         turbo = 0.0
     m = models(desc.key, {"conds": "text" in paths, "turbo": turbo, "look": 1 if v.get("FAMILY_PREVIEW_LOOK") else 0},
                fetch=True)
     if m["missing"]:
         return {"models": m}
+    _same_as_dit(desc, body.get("files") or {}, paths)
     name = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(body.get("run") or "run")).strip("._")[:80] or "run"
-    for old in glob.glob(_dir("files", "mv*.tar")):      # an earlier attempt's file that never became a run
+    for old in _glob(_dir("files"), "mv*.tar"):      # an earlier attempt's file that never became a run
         if os.path.basename(old) != f"mv{tag}.tar" and time.time() - os.path.getmtime(old) > 3600:
             try:
                 os.remove(old)
@@ -4218,11 +4302,33 @@ def move_in(body):
         v["CONTEXT_LORA_PATH"] = os.path.join(rec["base"], "context.safetensors")
         if not os.path.isfile(v["CONTEXT_LORA_PATH"]):
             raise ValueError("The run's context LoRA didn't arrive: move it again.")
+    rec["batch"] = 1
+    if body.get("batch") and not s.form.batch_blockers(desc, v):
+        # Batch size as this card fits at the run's precision with no more swap than one picture a step (the trainer
+        # carries the LR schedule on from its epochs; bringing it back resumes at home's own Batch size)
+        from fizgig.web import batch_plan
+        prefs = s.load_prefs()
+        sent = {f.pref_key: paths[st] for st, role in (("dit", "dit"), ("latents", "vae"), ("text", "text_encoder"))
+                for f in desc.model_files if f.role == role and paths.get(st)}     # the files the run came with
+        rec["batch"] = batch_plan.fit(desc, v, s.gpu_env(dict(os.environ, PYTHONPATH=os.path.join(s.BASE_DIR, "src")),
+                                                         prefs),
+                                      files=batch_plan.models(desc, lambda k: sent.get(k) or s.pref_path(prefs, k)))
+        if rec["batch"] > 1 and desc.batch_auto:
+            # a model with a measured fastest batch (Batch size Auto's) takes that, not the largest that fits: past it
+            # a picture trains no faster and the memory is better spent going without checkpointing
+            try:
+                mp = float(v.get("DATASET_MEGAPIXELS") or 1.0)
+            except (TypeError, ValueError):
+                mp = 1.0
+            rec["batch"] = min(rec["batch"], max(1, desc.auto_batch(mp)))
+        if rec["batch"] > 1:
+            v["BATCH_SIZE"] = str(rec["batch"])
     over = {}
     for stage, role in (("dit", "dit"), ("latents", "vae"), ("text", "text_encoder")):
         f = next((mf for mf in desc.model_files if mf.role == role), None)
         if f is not None and paths.get(stage):
             over[f.pref_key] = paths[stage]
+    v["__moved_in"] = "1"          # this run came by a move: the start-up question leaves it alone (server.py)
     r = s._start(desc.key, v, rec["folder"], resume=state, models=over,
                  note=f"=== Moved here from {rec.get('lead') or 'another computer'}: carrying on from "
                       f"{os.path.basename(state)} ===")
@@ -4230,8 +4336,9 @@ def move_in(body):
         raise ValueError(r.get("error") or "; ".join(r.get("problems") or ["it couldn't start"]))
     rec["started"] = True
     _mvin_save()
-    logger.info(f"[move] {rec['run']} moved here from {rec.get('lead')}: resuming from {os.path.basename(state)}")
-    return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"]}
+    logger.info(f"[move] {rec['run']} moved here from {rec.get('lead')}: resuming from {os.path.basename(state)}"
+                + (f", {rec['batch']} pictures a step" if rec["batch"] > 1 else ""))
+    return {"ok": True, "output_dir": rec["output_dir"], "run": rec["run"], "batch": rec["batch"]}
 
 
 def move_out(body):
@@ -4306,7 +4413,7 @@ def move_out(body):
     # captions and exclusions changed here: the training folder's, and the run's other folders'
     subs = [(f"images/{rel}/", d) for rel, d in _run_subfolders(rec["folder"], rec.get("values") or {})]
     for prefix, d in [("images/", rec["folder"])] + subs + [(f"dirs/{k}/", d) for k, d in (rec.get("dirs") or {}).items()]:
-        for p in sorted(glob.glob(os.path.join(d, "*"))):
+        for p in sorted(_glob(d, "*")):
             b = os.path.basename(p)
             if os.path.isfile(p) and (b.lower().endswith(rec.get("cap") or ".txt")
                                       or (b.startswith("fizgig_") and b.endswith(".json"))):

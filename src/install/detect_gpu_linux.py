@@ -44,8 +44,8 @@ PCI_DEV_TO_GFX: dict[str, str] = {
     "74a2": "gfx1102",
     "74a3": "gfx1102",
     "73ef": "gfx1032",
-    "73ff": "gfx1030",
-    "73bf": "gfx1031",
+    "73ff": "gfx1032",
+    "73bf": "gfx1030",
     "7420": "gfx1103",
     "7421": "gfx1103",
     "7422": "gfx1103",
@@ -54,7 +54,12 @@ PCI_DEV_TO_GFX: dict[str, str] = {
     "164e": "gfx1153",
     "15bf": "gfx1152",
     "15c8": "gfx1150",
+    "73df": "gfx1031",
 }
+
+
+# A real target (gfx950, gfx90a, gfx1100, gfx1201), never a generic ISA family (gfx9-4-generic, gfx11-generic)
+_GFX_RE = re.compile(r"(gfx[0-9]{1,2}[0-9a-f]{2})(?![-0-9a-z])", re.I)
 
 
 def log(*args, **kwargs) -> None:
@@ -85,7 +90,9 @@ def _gfx_from_rocminfo() -> list[str]:
             continue
         m = re.match(r"\s*([^:]+):\s*(.+)", line)
         if m:
-            current[m.group(1).strip().lower()] = m.group(2).strip()
+            # first one wins: an agent's own Name comes first; its ISA list below repeats "Name:" with the generic
+            # instruction sets (amdgcn-amd-amdhsa--gfx9-4-generic, gfx12-generic), which read as "gfx9" / "gfx12"
+            current.setdefault(m.group(1).strip().lower(), m.group(2).strip())
     if current:
         agents.append(current)
 
@@ -93,7 +100,7 @@ def _gfx_from_rocminfo() -> list[str]:
     for agent in agents:
         name = agent.get("name", "")
         device_type = agent.get("device type", "")
-        m = re.search(r"(gfx\d+[a-z0-9]*)", name, re.I)
+        m = _GFX_RE.search(name)
         if not m:
             continue
         gfx = m.group(1).lower()
@@ -110,10 +117,16 @@ def _gfx_from_kfd_topology() -> list[str]:
                 text = fh.read()
         except OSError:
             continue
-        m = re.search(r"gfx_target_version\s+\d+\s+(gfx\d+[a-z0-9]*)", text, re.I)
-        if m:
-            hits.append(m.group(1).lower())
+        # the file holds a bare number: 90402 -> gfx942, 110001 -> gfx1101, 90010 -> gfx90a (CPU nodes are 0)
+        m = re.search(r"gfx_target_version\s+(\d+)", text)
+        if m and int(m.group(1)):
+            hits.append(_gfx_name(int(m.group(1))))
     return hits
+
+
+def _gfx_name(version: int) -> str:
+    """The kernel driver's gfx_target_version as its gfx name."""
+    return f"gfx{version // 10000}{version // 100 % 100:x}{version % 100:x}"
 
 
 def _gfx_from_drm_pci() -> list[str]:

@@ -29,8 +29,9 @@ def listing(folder):
 
 
 def _open_upright(path):
+    from fizgig.utils.image import flatten
     with Image.open(path) as im:
-        return upright(im).convert("RGB")
+        return flatten(upright(im))
 
 
 def picture_jpeg(folder, name):
@@ -83,6 +84,8 @@ def save(folder, name, png_data_url):
         mask = mask.resize(size, Image.BILINEAR)
     old = mask_for(pic)
     out = os.path.join(folder, os.path.splitext(name)[0] + MASK_SUFFIX + ".png")
+    if old and old.lower().endswith(".png"):
+        out = old                                         # same file, so a running run keeps finding it
     if float(np.asarray(mask, np.float32).mean()) / 255.0 < MIN_COVER:
         if old:
             os.remove(old)

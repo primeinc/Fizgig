@@ -18,7 +18,7 @@ import logging
 
 import torch
 
-from fizgig.families.driver import Block, BlockGroup, FamilyDriver
+from fizgig.families.driver import Block, BlockGroup, FamilyDriver, picture_losses, prior_base, weighted_loss, with_prior
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +70,20 @@ class MiniMaxDriver(FamilyDriver):
         from fizgig.minimax import common as T
         eff, clip_t = T._max_effective_mp(group)
         if clip_t > 1:
+            # the clip figures were measured with TREAD routing half the video tokens past the middle blocks and the
+            # Default clip window: without either a clip step keeps about twice as much for its backward (a 9 MP
+            # clip job with TREAD off went without checkpointing and ran out at 88 GB - @spaghettified26, PR #282),
+            # so a clip run set up any other way has no figure and keeps checkpointing on
+            o = getattr(self, "options", {})
+            if o.get("tread") != "0.5@2-47" or o.get("clip_blocks") != "20-49":
+                return "clips:unmeasured", eff
             return "clips", eff
         return super().nogc_load(group)
+
+    def precision_problem(self, precision, dit_path):
+        """int8 needs a pruned file (its own int8 codes, or bf16 / fp8 converted at load), not the unpruned one (#357)."""
+        from fizgig.minimax import common as T
+        return T.int8_problem(dit_path, self.description) if precision == "int8" else ""
 
     def plan_run(self, precision, blocks_to_swap, *, group, run):
         """The old trainer's Auto plan, unchanged: the precision and the streamed-block count chosen together from
@@ -81,10 +93,6 @@ class MiniMaxDriver(FamilyDriver):
         plan up front: a streamed plan leaves ~4 GB, so clips start at 22 frames; a 16 GB-class card caps them at
         768x640 / 22 frames."""
         from fizgig.minimax import common as T
-        from fizgig.utils.device import plannable_free_vram
-        path = run["dit_path"]
-        free = plannable_free_vram()
-        pruned = T.is_pruned_checkpoint(path)
         mp = 0.25
         try:
             mp = max(k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos)
@@ -96,6 +104,29 @@ class MiniMaxDriver(FamilyDriver):
         if clip_t > 1:
             logger.info(f"[vram] the heaviest item is a {clip_t}-latent-frame clip - planning against its effective "
                         f"{mp:.2f} MP (spatial size x frames).")
+        bsz = max((int(getattr(ds, "batch_size", 1) or 1) for ds in group.datasets), default=1)
+        stills = [k[-2] * k[-1] / 1e6 for ds in group.datasets for k in ds.batch_manager.bucket_resos
+                  if k[0] not in ("clip", "audio")]
+        if not group.datasets and getattr(group, "megapixels", 0):   # a prompt-pair slider: no dataset, one practice
+            mp = group.megapixels                                     # still a step at its bank size
+            stills = [mp]
+        mode, n, why = self._plan(precision, blocks_to_swap, run, mp, max(stills or [0.0]), bsz)
+        self._plan_previews(n)
+        return mode, n, why
+
+    def plan_pictures(self, precision, blocks_to_swap, *, megapixels, pictures, run):
+        """plan_run's choice for pictures of `megapixels`, `pictures` a step, with no dataset (web/batch_plan: the
+        Batch size note, and the batch a moved run takes on a pod)."""
+        return self._plan(precision, blocks_to_swap, run, megapixels, megapixels, pictures, quiet=True)[:2]
+
+    def _plan(self, precision, blocks_to_swap, run, mp, still_mp, bsz, quiet=False):
+        """(precision, blocks_to_swap, why) for the heaviest item at mp and `bsz` pictures a step at still_mp."""
+        from fizgig.minimax import common as T
+        from fizgig.utils.device import plannable_free_vram
+        path = run["dit_path"]
+        free = plannable_free_vram()
+        pruned = T.is_pruned_checkpoint(path)
+        int8 = T.int8_loadable(path)       # its own int8 codes, or a pruned bf16 / fp8 file converted at load (#357)
         pats = [x for x in T.DEFAULT_INCLUDE_PATTERNS
                 if "token_refiner" not in x or self.options.get("train_token_refiner") == "1"]
         params = T.adapter_param_count(path, pats,
@@ -106,36 +137,45 @@ class MiniMaxDriver(FamilyDriver):
                                                  training_adapter_path=run.get("training_adapter"),
                                                  context_lora_path=run.get("context_lora_path"),
                                                  ema_decay=run.get("ema_decay") or 0.0)
+        if bsz > 1:                   # Batch size: each picture past the first's measured cost (planned on any clip too)
+            from fizgig.families import quant
+            more = quant.batch_extra(self.description, still_mp, bsz)
+            if not quiet:
+                logger.info(f"[vram] {bsz} pictures a step: +{more:.1f} GB planned for the pictures past the first")
+            adapter += more
         if precision == "auto" and blocks_to_swap >= 0:
             # a hand-set swap skips the planner: the precision is the file's own, as in the old trainer
-            mode, n = ("int8" if pruned else "nf4"), blocks_to_swap
+            mode, n = ("int8" if int8 else "nf4"), blocks_to_swap
             why = (f"chosen from the checkpoint, not from free VRAM, because Blocks Swap is set to {n} rather than "
                    f"Auto. Set Blocks Swap to Auto to have the precision and the swap count planned together.")
         elif precision == "auto":
-            mode, n, _ckpt, why = T.plan_base_quant(free, pruned, mp=mp, adapter_gb=adapter)
+            mode, n, _ckpt, why = T.plan_base_quant(free, pruned, mp=mp, adapter_gb=adapter, int8=int8)
         else:
-            mode = precision
+            mode = "nf4" if precision == "int8" and not int8 else precision   # the loader would load it 4-bit
+            if mode != precision:
+                logger.warning(f"[precision] {T.int8_problem(path, self.description)} Training on 4-bit.")
             resident = {"int8": T._RESIDENT_INT8_GB,
                         "hqq": T._RESIDENT_HQQ_PRUNED_GB if pruned else T._RESIDENT_HQQ_GB}.get(
                 mode, T._RESIDENT_PRUNED_GB if pruned else T._RESIDENT_GB)
             n, _ckpt = T.plan_vram(free, mp=mp, resident_gb=resident,
                                    transient_gb=T._INT8_TRANSIENT_GB if mode == "int8" else 0.0, adapter_gb=adapter)
             why = f"base precision pinned to {mode} by the user"
+        if quiet:
+            return mode, n, why
         extra = (f" +{frozen:.2f} GB frozen LoRAs" if frozen else "") + (f" +{ema:.2f} GB EMA shadow" if ema else "")
         logger.info(f"[vram] auto plan: free {free:.1f} GB, largest item {mp:.2f} MP, adapter ~{adapter:.1f} GB "
                     f"({params / 1e6:.0f} M params){extra} -> {mode}, blocks_to_swap={n}")
-        if mode == "nf4" and pruned and precision == "auto":
+        if mode == "nf4" and int8 and precision == "auto":
             logger.warning("[vram] this run trains on a 4-bit base (~9% error) instead of the checkpoint's own int8 "
                            "(~0.17%). It is much faster here, but the LoRA spends some capacity correcting "
                            "quantization error that will NOT exist at inference. To force the accurate base, set Base "
                            "Precision to int8 - expect block swap and a slower run - or close other GPU apps and "
                            "re-launch.")
-        self._plan_previews(n)
         return mode, n, why
 
     def _plan_previews(self, n_swap):
         try:
-            total = torch.cuda.get_device_properties(0).total_memory / 1e9
+            total = torch.cuda.get_device_properties(torch.cuda.current_device()).total_memory / 1e9
         except Exception:
             total = 99.0
         frames = int(self.options.get("preview_frames", 1) or 1)
@@ -411,13 +451,31 @@ class MiniMaxDriver(FamilyDriver):
         shift = self.options.get("shift")
         return float(shift) if shift not in (None, "", "sigmoid", "resolution") else (shift or None)
 
+    def _mask_step_note(self, loss_mask, prior):
+        """The run's first masked step says so once. families/train.py's [masks] lines count the pictures that
+        carry a mask; this is the driver-side proof it is weighting the loss with one."""
+        if loss_mask is None or getattr(self, "_mask_logged", False):
+            return
+        self._mask_logged = True
+        logger.info("[masks] H3 weighting this step per cell: mask on %s, x%.2f..x%.2f, prior %s",
+                    tuple(loss_mask.shape[-2:]), float(loss_mask.min()), float(loss_mask.max()),
+                    f"x{float(prior.weight):g}" if prior is not None else "off")
+
     # ---- training: the old compute_loss ------------------------------------------------------------
     def training_loss(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, refs=None, diff_ref=None,
-                      diff_weight=0.0):
+                      diff_weight=0.0, loss_mask=None, prior=None):
         from fizgig.minimax.common import compute_distill_loss, compute_loss, sample_sigmas
+        if loss_mask is not None and prior is not None and float(loss_mask.min()) >= 1.0:
+            # An all-white mask leaves nothing outside it: a clip step's (the dataset makes those all-white) and a
+            # fully-painted picture's both preserve nothing, so skip the extra LoRA-off forward that would cost.
+            prior = None
         if diff_ref is not None and diff_weight > 0.0:
-            return self._slider_loss(dit, latents, cond, generator, min_t, max_t, diff_ref, diff_weight)
+            return self._slider_loss(dit, latents, cond, generator, min_t, max_t, diff_ref, diff_weight,
+                                     loss_mask=loss_mask, prior=prior)
         teacher = self._teacher_phase()
+        # A distill step trains on the model's own picture, not on the photograph, so masked training does not apply
+        # to it (compute_distill_loss takes no loss_mask): a run that distills also masks takes the mask on its
+        # ordinary steps only.
         if (getattr(self, "_distill", False) and (teacher or not self._p1) and "ref_hidden_states" in cond
                 and not cond.get("audio_only")):
             # the old distillation step: teacher = base + frozen adapters WITH the reference, trainable LoRA off;
@@ -443,12 +501,14 @@ class MiniMaxDriver(FamilyDriver):
         audio = cond.get("audio_latent")
         if audio is not None and audio.dim() == 3:
             audio = audio[0]                                                   # cached (2T, 32), batched
+        self._mask_step_note(loss_mask, prior)
         # audio_weight (CLI only, default 1.0 = parity): the weight on the sound term for clips that carry it - audio is
         # ~4% of the packed sequence, so parity may teach a voice too quietly. Stills and muted clips have no sound term.
         loss, s = compute_loss(dit, lat.to(DTYPE), cond["hidden_states"].to(DTYPE), sigma=sigma.to(lat.device),
                                noise=noise, audio_latent=audio,
                                audio_weight=float(self.options.get("audio_weight") or 1.0),
-                               video_weight=0.0 if cond.get("audio_only") else 1.0)
+                               video_weight=0.0 if cond.get("audio_only") else 1.0,
+                               loss_mask=loss_mask, prior=prior)
         info = {"t": float(s)}
         hn = float(self.options.get("highnoise_lr") or 1.0)
         if self.options.get("highnoise_lr_pct") not in (None, ""):
@@ -459,6 +519,60 @@ class MiniMaxDriver(FamilyDriver):
             from fizgig.minimax.common import MINIMAX_LOWNOISE_SIGMA
             info["lr_mult"] = hn if float(s) >= MINIMAX_LOWNOISE_SIGMA else 1.0
         return loss, info
+
+    def stack_conds(self, conds):
+        """Batch Size above 1: the pictures' own conditioning, for forward_packed to pack one after another (captions of
+        any length, nothing padded)."""
+        return {"items": conds}
+
+    def training_loss_batch(self, dit, latents, cond, generator, *, min_t=0.0, max_t=1.0, loss_mask=None):
+        """Batch Size above 1 - pictures (a clip or a voice trains on its own step, the dataset's rule): each picture's
+        sigma and noise drawn as training_loss draws them, picture by picture, then one forward_packed over them. The
+        loss is the pictures' mean, each at its own noise band's LR share (highnoise_lr) as its own step would be."""
+        import torch.nn.functional as F
+        from fizgig.minimax.common import MINIMAX_LOWNOISE_SIGMA, sample_sigmas
+        if getattr(self, "_distill", False):
+            raise RuntimeError("Reference distillation trains one picture a step: set Batch size to 1")
+        n = latents.shape[0]
+        _pt, ph, pw = getattr(dit, "patch_size", (1, 2, 2))
+        shift = self._shift()
+        hn = float(self.options.get("highnoise_lr") or 1.0)
+        if self.options.get("highnoise_lr_pct") not in (None, ""):
+            hn = max(0.0, min(1.0, float(str(self.options["highnoise_lr_pct"]).rstrip("%")) / 100.0))
+        self._mask_step_note(loss_mask, None)
+        items, parts = [], []
+        for i, c in enumerate(cond["items"]):
+            if c.get("audio_only") or c.get("audio_latent") is not None:
+                raise RuntimeError("H3 batches pictures: a clip or a voice trains on its own step")
+            lat = latents[i:i + 1]
+            lat = lat if lat.dim() == 5 else lat.unsqueeze(2)                    # (1, 24, 1, H, W)
+            sigma = sample_sigmas(1, "cpu", shift=shift, generator=generator,
+                                  image_tokens=(lat.shape[-2] // ph) * (lat.shape[-1] // pw))
+            if min_t > 0.0 or max_t < 1.0:
+                sigma = min_t + (max_t - min_t) * sigma
+            noise = torch.randn(lat.shape, generator=generator, dtype=torch.float32)
+            # compute_loss's step: the latent cropped to the patch grid, noised at sigma
+            hc, wc = (lat.shape[-2] // ph) * ph, (lat.shape[-1] // pw) * pw
+            x0 = lat.to(DTYPE).float()[..., :hc, :wc].contiguous()
+            noise = noise.to(device=x0.device)[..., :hc, :wc]
+            sigma = sigma.to(x0.device)
+            s = sigma.reshape(1, 1, 1, 1, 1).to(torch.float32)
+            items.append((((1.0 - s) * x0 + s * noise).to(DTYPE), (1.0 - sigma).to(x0.device),
+                          c["hidden_states"].to(DTYPE)))
+            mw = None if loss_mask is None else loss_mask[i:i + 1].float().to(x0.device)[..., :hc, :wc]
+            parts.append((x0, noise, mw, float(sigma.reshape(-1)[0])))
+        preds = dit.forward_packed(items)
+        per, raw = [], []
+        for pred, (x0, noise, mw, s) in zip(preds, parts):
+            target = (x0 - noise).to(pred.dtype).float()
+            one = F.mse_loss(pred.float(), target) if mw is None else \
+                weighted_loss((pred.float() - target).pow(2).mean(dim=1), mw)
+            raw.append(float(one.detach()))
+            per.append(one * (hn if hn != 1.0 and s >= MINIMAX_LOWNOISE_SIGMA else 1.0))
+        per = torch.stack(per)
+        # per: what each picture adds to the step (its noise band's LR share in it); per_raw: its loss as recorded
+        return per.sum() / n, {"t": sum(p[3] for p in parts) / n, "per": per, "per_raw": raw,
+                               "ts": [p[3] for p in parts]}
 
     # ---- sliders (families/train.py): image / clip pairs through training_loss's diff_ref, prompt pairs through
     #      noise_latents / predict. compute_loss's still / clip path, video only (a pole's sound is not the dial) ----
@@ -477,10 +591,12 @@ class MiniMaxDriver(FamilyDriver):
         noise = torch.randn(x0.shape, generator=generator, dtype=torch.float32).to(x0.device)
         return x0, noise, sigma
 
-    def _slider_loss(self, dit, latents, cond, generator, min_t, max_t, diff_ref, diff_weight):
+    def _slider_loss(self, dit, latents, cond, generator, min_t, max_t, diff_ref, diff_weight, loss_mask=None,
+                     prior=None):
         """An image- or clip-pair slider step: the plain flow loss with each patch token weighted by how much the two
         poles differ there (the Krea 2 / Qwen formula), over every frame of a clip pair; poles of different lengths
-        weigh every token the same."""
+        weigh every token the same. A masked-training mask weights the step as it does on a plain step (every family
+        that takes masks takes them here too), and masked prior preservation rides along with it."""
         import torch.nn.functional as F
         self._patch = getattr(dit, "patch_size", (1, 2, 2))
         _pt, ph, pw = self._patch
@@ -489,12 +605,20 @@ class MiniMaxDriver(FamilyDriver):
         noised = (1.0 - s) * x0 + s * noise
         txt = cond["hidden_states"]
         txt = (txt[None] if txt.dim() == 2 else txt).to(x0.device, DTYPE)
-        pred = dit(noised.to(DTYPE), (1.0 - sigma).to(x0.device), txt).float()
+        tt = (1.0 - sigma).to(x0.device)
+        # the mask is on the uncropped latent grid (_noised cropped x0 to the patch multiple): crop it the same way
+        mw = None if loss_mask is None else loss_mask.float().to(x0.device)[..., :x0.shape[-2], :x0.shape[-1]]
+        self._mask_step_note(loss_mask, prior)
+        base = prior_base(prior, loss_mask, lambda: dit(noised.to(DTYPE), tt, txt))
+        pred = dit(noised.to(DTYPE), tt, txt).float()
         ref = diff_ref if diff_ref.dim() == 5 else diff_ref.unsqueeze(2)
         ref = ref[..., :x0.shape[-2], :x0.shape[-1]].to(x0.device).float()
         if ref.shape != x0.shape:            # poles of different lengths (an edit that drops frames): even weights
             se = (pred - (x0 - noise)).pow(2)
-            return se.mean(), {"t": s}
+            loss = se.mean() if mw is None else weighted_loss(se.mean(dim=1), mw)
+            if base is not None:
+                loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw)
+            return loss, {"t": s}
         d = (x0 - ref).abs().mean(dim=1)                                       # (1, T, H, W)
         b, t_, h, w = d.shape
         d = F.interpolate(F.avg_pool2d(d.reshape(b * t_, 1, h, w), (ph, pw)), scale_factor=(ph, pw),
@@ -506,7 +630,10 @@ class MiniMaxDriver(FamilyDriver):
         else:
             wt = torch.ones_like(d)                                            # identical pair: uniform
         se = (pred - (x0 - noise)).pow(2).mean(dim=1)
-        return (se * wt).mean(), {"t": s}
+        loss = weighted_loss(se, wt, mw)
+        if base is not None:
+            loss = with_prior(loss, prior, base, (pred - base).pow(2).mean(dim=1), mw, wt)
+        return loss, {"t": s}
 
     def noise_latents(self, latents, generator, *, min_t=0.0, max_t=1.0):
         x0, noise, sigma = self._noised(latents, generator, min_t, max_t)
@@ -517,6 +644,80 @@ class MiniMaxDriver(FamilyDriver):
         txt = cond["hidden_states"]
         txt = (txt[None] if txt.dim() == 2 else txt).to(state["x"].device, DTYPE)
         return dit(state["x"], state["tt"], txt)
+
+    def load_reference_text_encoder(self, path, device):
+        """The vision-capable build: prompts that see reference pictures (the Reference base's previews)."""
+        from fizgig.minimax.embedder import load_minimax_h3_te_planned
+        return load_minimax_h3_te_planned(path, device=device, compute_dtype=DTYPE, quantize=True, with_vision=True)
+
+    @staticmethod
+    def reference_pictures(paths, width, height):
+        """The Reference base's preview pictures, each on the reference canvas for a width x height clip - the SAME
+        resized picture goes to the text encoder's vision blocks and to the VAE (minimax/reference.py)."""
+        from fizgig.minimax.reference import resize_reference
+        from fizgig.utils.image import flatten
+        from fizgig.utils.upright import open_upright
+        return [resize_reference(flatten(open_upright(p)).convert("RGB"), int(width), int(height), "match")
+                for p in paths]
+
+    @torch.no_grad()
+    def encode_text_with_ref_pictures(self, te, captions, pictures):
+        """Each prompt with the reference pictures ahead of it (<Picture 1>, <Picture 2>): its hidden states and the
+        per-row modality tags the DiT needs for those rows."""
+        out = []
+        for c in captions:
+            hidden, tags = te.encode_with_reference(c, list(pictures))
+            out.append({"hidden_states": (hidden[0] if hidden.dim() == 3 else hidden).detach().cpu(),
+                        "token_tags": tags.reshape(-1).detach().cpu()})
+        return out
+
+    def set_preview_references(self, vae, pictures):
+        """The Reference base's preview pictures (PIL, already on the reference canvas): every preview carries them
+        as condition rows; encoded through `vae` once, at the first preview (their grid is their own, so a smaller
+        preview rung keeps them)."""
+        self._ref_vae, self._ref_pictures, self._ref_latents = vae, list(pictures or []), None
+
+    def _preview_ref_kw(self, cond):
+        """{ref_latents, text_token_tags} for a preview on the Reference base, or {}."""
+        pics = getattr(self, "_ref_pictures", None)
+        tags = cond.get("token_tags") if isinstance(cond, dict) else None
+        if not pics or tags is None:
+            return {}
+        if self._ref_latents is None:
+            import numpy as np
+            self._ref_latents = [self.encode_images(self._ref_vae, [np.asarray(p)])[0][None, :, None] for p in pics]
+            logger.info(f"[preview] {len(pics)} reference picture(s) encoded for the Reference base")
+        return {"ref_latents": self._ref_latents, "text_token_tags": tags}
+
+    def set_preview_keyframes(self, vae, paths):
+        """First / Last frame for the clip previews (#376): kept as paths and encoded per preview size, at the
+        first preview that asks (an out-of-memory step down to a smaller size encodes again at that size)."""
+        self._kf_vae, self._kf_paths, self._kf_cache = vae, dict(paths or {}), {}
+
+    def _preview_keyframes(self, width, height, frames):
+        """[(pixel frame, latent [1, 24, 1, h, w]), ...] for a clip preview at width x height, or None (no pictures
+        set, or a still). Each picture is cropped to the preview's shape from its centre, as Studio's frames are
+        sized to the clip's own canvas (the DiT refuses any other grid)."""
+        paths = getattr(self, "_kf_paths", None)
+        if not paths or int(frames) <= 1:
+            return None
+        import numpy as np
+        from PIL import Image, ImageOps
+        from fizgig.utils.image import flatten
+        from fizgig.utils.upright import open_upright
+        w, h = (int(width) // 32) * 32, (int(height) // 32) * 32
+        out = []
+        for kf, path in paths.items():
+            key = (kf, path, w, h)
+            z = self._kf_cache.get(key)
+            if z is None:
+                img = ImageOps.fit(flatten(open_upright(path)).convert("RGB"), (w, h), Image.LANCZOS)
+                z = self.encode_images(self._kf_vae, [np.asarray(img)])[0][None, :, None]     # [1, 24, 1, h, w]
+                self._kf_cache = {k: v for k, v in self._kf_cache.items() if k[0] != kf}   # one size per picture
+                self._kf_cache[key] = z
+                logger.info(f"[preview] {kf} frame {path} encoded at {w}x{h}")
+            out.append((0 if kf == "first" else int(frames) - 1, z))
+        return out
 
     def encode_images(self, vae, images):
         """uint8 (H, W, 3) arrays -> (24, h, w) latents through the H3 VAE encoder, loaded on first use (the
@@ -601,20 +802,23 @@ class MiniMaxDriver(FamilyDriver):
     def encode_text(self, te, captions):
         return [{"hidden_states": te.encode(c)[0].detach().cpu()} for c in captions]       # (L, 5120)
 
+    def save_text_cache(self, item, cond):
+        """A caption re-encoded mid-run (the loss watch): H3's own text cache layout (hidden_states + mask), which
+        batch_cond reads - not the shared cond__ file, which would leave the next step without its text."""
+        from fizgig.minimax.caching import save_text_encoder_output_cache_minimax
+        save_text_encoder_output_cache_minimax(item, cond["hidden_states"])
+
     def load_vae(self, path, device):
         """The video decoder in fp16 on the CPU (it rides to the GPU for the decode only, as the old previews) and,
         with the audio_vae option, the audio decoder."""
-        from safetensors import safe_open
-        from fizgig.minimax.vae import MiniMaxH3VideoVAEDecoder
-        dec = MiniMaxH3VideoVAEDecoder()
-        with safe_open(path, framework="pt", device="cpu") as f:
-            dec.load_state_dict({k: f.get_tensor(k) for k in f.keys()}, strict=False)
+        from fizgig.minimax.vae import load_video_decoder
+        dec = load_video_decoder(path)
         audio = None
         apath = self.options.get("audio_vae")
         if apath:
             from fizgig.minimax.audio_vae import load_minimax_h3_audio_vae_decoder
             audio = load_minimax_h3_audio_vae_decoder(apath, device="cpu")
-        return {"video": dec.to(torch.float16).eval(), "audio": audio, "device": device, "path": path}
+        return {"video": dec, "audio": audio, "device": device, "path": path}
 
     def initial_noise(self, seed, width, height):
         raise NotImplementedError("H3 travel previews come with the workbench wrap")
@@ -653,12 +857,13 @@ class MiniMaxDriver(FamilyDriver):
         load_context_lora did - on for every training step; in previews the adapter's come off, the context's stay."""
         pairs = self._adaln_pairs(dit, path, strength)
         if not pairs:
-            return
+            return 0
         if not hasattr(self, "_frozen_adaln"):
             self._frozen_adaln = {}
         self._frozen_adaln[role] = pairs
         logger.info(f"[{role}] {len(pairs)} AdaLN rows injected at run time")
         self._patch_adaln(dit, ("adapter", "context"))
+        return len(pairs)
 
     def _patch_adaln(self, dit, roles, extra=()):
         """One patch for the union of the active frozen files' AdaLN rows (a patch replaces the module forward
@@ -697,12 +902,14 @@ class MiniMaxDriver(FamilyDriver):
             unc = neg_cond["hidden_states"]
             unc = (unc[None] if unc.dim() == 2 else unc).to(device, DTYPE)
         lat, arows, width, height, frames = self._ladder(sampling, dit, txt, unc, width, height, steps, cfg, seed,
-                                                         device, frames, on_step=on_step)
+                                                         device, frames, on_step=on_step,
+                                                         ref_kw=self._preview_ref_kw(cond))   # the Reference base's
         want_audio = want_audio and frames > 1
         return {"latent": lat.cpu(), "audio": arows.cpu() if (want_audio and arows is not None) else None,
                 "size": (width, height)}
 
-    def _ladder(self, sampling, dit, txt, unc, width, height, steps, cfg, seed, device, frames, on_step=None):
+    def _ladder(self, sampling, dit, txt, unc, width, height, steps, cfg, seed, device, frames, on_step=None,
+                ref_kw=None):
         """The old previews' OOM ladder: an out-of-memory render - or one paging into system RAM, which Windows never
         raises - retries one rung down, a shorter clip first (141 -> 56 -> 22 -> still never: 22 is the floor), then
         the resolution down the standard sizes to 512. Both caps stick for later epochs; a resolution step prints the
@@ -746,9 +953,11 @@ class MiniMaxDriver(FamilyDriver):
         while True:
             state["wh"], state["frames"] = (width, height), frames
             try:
+                kfs = self._preview_keyframes(width, height, frames)        # First / Last frame (#376), or None
                 lat, arows = sampling.sample_image(dit, txt, width=width, height=height, steps=steps, cfg_scale=cfg,
                                                    uncond_embeds=unc, seed=seed, device=device, dtype=DTYPE,
                                                    num_frames=frames, return_audio=True, on_slow_step=slow,
+                                                   keyframes=kfs, **(ref_kw or {}),
                                                    **({"slow_step_s": 0.0} if on_step is not None else {}))
                 return lat, arows, width, height, frames
             except oom:

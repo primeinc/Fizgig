@@ -176,3 +176,23 @@ def test_declared_checksum_survives_missing_hub_digest(tmp_path):
     result = validate_path(str(file), _model(role="text_encoder", repo="", path=""),
                            builds=[build], lookup=lambda *_: {"sha256": "", "size": file.stat().st_size})
     assert result["state"] == "pass"
+
+
+def test_catalog_revision_is_resolved_not_moving_main(tmp_path):
+    file = tmp_path / "pinned.safetensors"
+    want = _safetensors(file, _keys())
+    pin = "a" * 40
+    def lookup(repo, path, revision):
+        assert revision == pin
+        return {"sha256": want, "revision": pin, "size": file.stat().st_size}
+    assert validate_path(str(file), _model(revision=pin), lookup=lookup)["state"] == "pass"
+    assert validate_path(str(file), _model(revision=pin), lookup=lambda *_: {
+        "sha256": want, "revision": "b" * 40, "size": file.stat().st_size})["state"] == "unverified"
+
+
+def test_converted_artifact_is_not_compared_with_source_bytes(tmp_path):
+    file = tmp_path / "converted.safetensors"
+    _safetensors(file, _keys())
+    def lookup(*args):
+        raise AssertionError("a converted model cannot have source byte identity")
+    assert validate_path(str(file), _model(convert="example:convert"), lookup=lookup)["state"] == "unverified"

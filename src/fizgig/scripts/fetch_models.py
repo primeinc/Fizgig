@@ -13,7 +13,7 @@ writes the paths into prefs.json for you.
 
 Two kinds of asset, handled differently:
 
-  * WEIGHTS  — single .safetensors files. Downloaded into <repo>/models/ (or --models-dir)
+  * WEIGHTS  — single .safetensors files. Downloaded into <repo>/user_data/models/ (or --models-dir)
                and written into prefs.json against the pref key the GUI reads.
   * TOOLS    — Florence-2, the InsightFace face model, Make masks' person segmenter, the EN->ZH
                translator and Gizmo's Whisper transcriber. These are loaded BY NAME at runtime, not by path, so
@@ -57,6 +57,9 @@ class Weight:
         self.alt = None                          # the other build offered beside it (ModelFile.fetch_choice)
         self.switch_from = ""                    # picked over that build: a pref on it moves to this one
         self.same_as = ""                        # another family's pref for the same file (ModelFile.same_as)
+        self.signature = ()                      # (tensor, shape) only the right file has (ModelFile.signature)
+        self.revision = None                     # the repo\'s commit (ModelFile.revision); None = main
+        self.convert = ""                        # "module:function" making the saved file (ModelFile.convert)
 
 
 # The Captions tab captions ANY dataset with the Krea 2 Qwen3-VL text encoder — it follows an
@@ -98,8 +101,8 @@ FAMILIES = {
                "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors", 15.7,
                "Qwen3-VL-32B text encoder (nvfp4 — the compact ComfyUI file)"),
         Weight("minimax_vae", "Comfy-Org/MiniMax-H3",
-               "vae/minimax_h3_video_vae_fp16.safetensors", 4.9,
-               "Video VAE — caching + preview decode"),
+               "vae/minimax_h3_video_vae_int8_convrot.safetensors", 2.8,
+               "Video VAE (int8 decoder) — caching + preview decode"),
         # Not behind --include-optional: 605 MB against this family's 47 GB is nothing, and a
         # user who adds video clips later would otherwise have to come back for one small file.
         Weight("minimax_audio_vae", "Comfy-Org/MiniMax-H3",
@@ -109,17 +112,13 @@ FAMILIES = {
         Weight("minimax_turbo_lora", "larryvrh/MiniMax-H3-Turbo-Lora",
                "minimax_h3_turbo_v4_step600.safetensors", 0.78,
                "Turbo LoRA — fast 6-step in-training previews"),
-        # Training adapters, picked by the Training tab's dropdown: Circlestone (the default, one
-        # 620 MB file for both bases) and Ostris's pair (155 MB each, one per base, for video-only
-        # datasets). All fetched — small next to the DiT.
-        Weight("minimax_circlestone_adapter", "circlestone-labs/MiniMax-H3-Image-Training-Adapter",
-               "minimax_h3_image_training_adapter.safetensors", 0.62,
-               "Training adapter (Circlestone) — the default, one file for both bases"),
+        # Ostris's training adapters (310 MB each, one per base, picked by the Training Base). Both
+        # fetched — small next to the DiT.
         Weight("minimax_training_adapter", "ostris/minimax_h3_training_adapter",
-               "minimax_h3_training_adapter_v1.safetensors", 0.16,
+               "minimax_h3_training_adapter_v3.safetensors", 0.31,
                "Training adapter (fl2va) — de-distills the base while your LoRA learns (Ostris)"),
         Weight("minimax_ref_training_adapter", "ostris/minimax_h3_training_adapter",
-               "minimax_h3_ref2va_training_adapter_v1.safetensors", 0.16,
+               "minimax_h3_ref2va_training_adapter_v3.safetensors", 0.31,
                "Training adapter (ref2va) — the same, for runs on the reference base (Ostris)"),
         # ref2va is a DIFFERENT fine-tune, needed only for reference distillation — 21 GB most
         # users don't want on a first setup, so it rides behind --include-optional like the
@@ -156,6 +155,8 @@ def _weight_from_file(f):
                optional=f.fetch_is_optional, gated=f.gated, local_name=f.local_name or None,
                replaces=f.replaces)
     w.same_as = f.same_as
+    w.signature = tuple(f.signature)
+    w.revision, w.convert = f.revision or None, f.convert
     if f.alt_repo and f.alt_path:
         w.alt = Weight(f.pref_key, f.alt_repo, f.alt_path, f.alt_size_gb or f.size_gb,
                        f"{f.label} — {f.alt_label or (f.fetch_choice[1] if f.fetch_choice else 'alternate')}",
@@ -166,7 +167,7 @@ def _weight_from_file(f):
 
 def _described_families():
     """Families added through the standard layer (fizgig.families): their download lists come from their
-    descriptions (model_files), never from a hand-written list here. Not part of --all (opt-in)."""
+    descriptions (model_files), never from a hand-written list here."""
     try:
         sys.path.insert(0, os.path.join(REPO_DIR, "src"))
         from fizgig.families.registry import FAMILIES as _REG
@@ -248,7 +249,7 @@ def discovery_candidates(families=None, choices=None):
 TOOLS = [
     ("MiaoshouAI/Florence-2-base-PromptGen", 1.0, "Florence-2 captioner"),
     ("Helsinki-NLP/opus-mt-en-zh", 0.3, "EN->ZH translator (bilingual captions)"),
-    ("insightface:buffalo_l", 0.3, "Face model — Look Filter + likeness scoring"),
+    ("faces:models", 0.5, "Face models — face finder + AdaFace ViT (Look Filter, likeness scoring)"),
     ("masks:segmenter", 0.02, "Person segmenter — Image Prep's Make masks"),
     # hf-model: config + tokenizer + safetensors only. The repo also carries .bin/.msgpack/.h5
     # duplicates of the same weights — an unfiltered snapshot would pull 1.16 GB for a 0.3 GB
@@ -325,7 +326,7 @@ def _remote_size(w, token):
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         md = get_hf_file_metadata(
-            hf_hub_url(repo_id=w.repo, filename=w.path_in_repo),
+            hf_hub_url(repo_id=w.repo, filename=w.path_in_repo, revision=getattr(w, "revision", None)),
             token=token or os.environ.get("HF_TOKEN") or None)
         return md.size or None
     except Exception:
@@ -347,7 +348,7 @@ def _download_with_progress(w, models_dir, token, log):
     def run():
         try:
             held["path"] = hf_public.download(
-                repo_id=w.repo, filename=w.path_in_repo, local_dir=models_dir,
+                repo_id=w.repo, filename=w.path_in_repo, local_dir=models_dir, revision=getattr(w, "revision", None),
                 token=token or os.environ.get("HF_TOKEN") or None, log=log)
         except BaseException as e:      # re-raised on the calling thread below
             held["err"] = e
@@ -370,54 +371,99 @@ def _download_with_progress(w, models_dir, token, log):
 
 
 def _configured_file(value, repo_dir=None):
-    """A saved Preferences model path is authoritative if its file exists.
-
-    Preferences may contain paths relative to Fizgig's repository; the downloader
-    runs in a subprocess and must resolve them exactly as the web app does.
-    """
-    raw = str(value or "").strip()
-    if not raw:
-        return ""
-    path = raw if os.path.isabs(raw) else os.path.join(repo_dir or REPO_DIR, raw)
-    return os.path.abspath(path) if os.path.isfile(path) else ""
+    """Resolve a saved model path under the fork's explicit-path policy."""
+    from fizgig.fork import model_resolver
+    return model_resolver.configured_file(value, repo_dir or REPO_DIR)
 
 
 def find_weight(w, models_dir, prefs, scan_cache=None, repo_dir=None, allow_alternates=False):
-    """Resolve without downloading or mutating prefs, honouring existing explicit selections.
+    """Resolve a model through the fork's existing shared-library implementation."""
+    from fizgig.fork import model_resolver
+    return model_resolver.find_weight(
+        w, models_dir, prefs, scan_cache=scan_cache, repo_dir=repo_dir,
+        allow_alternates=allow_alternates, core=sys.modules[__name__])
 
-    A user-picked alternate build and replacement for a retired filename are exceptions:
-    the previous file must not suppress the newly chosen build.
-    """
-    current = _configured_file(prefs.get(w.pref_key), repo_dir)
-    if current:
-        return current
-    other_key = getattr(w, "same_as", "")
-    other = str(prefs.get(other_key) or "").strip() if other_key else ""
-    if _configured_file(other, repo_dir):
-        return _configured_file(other, repo_dir)
-    min_bytes = int(w.gb * 0.8 * 1024 ** 3)
-    found = model_sources.resolve_weight(w, prefs.get("model_search_roots", []), models_dir,
-                                         _valid_safetensors, min_bytes, cache=scan_cache)
-    if found is model_sources.AMBIGUOUS or found:
-        return found
-    # Search Locally can reuse an advertised alternative build even if the
-    # model does not offer a downloader build-choice dropdown. Bulk downloads
-    # deliberately do not switch builds unless explicitly selected.
-    if allow_alternates and getattr(w, "alt", None):
-        alt = w.alt
-        alt_found = model_sources.resolve_weight(alt, prefs.get("model_search_roots", []), models_dir,
-                          _valid_safetensors, int(alt.gb * 0.8 * 1024 ** 3), cache=scan_cache)
-        if alt_found is model_sources.AMBIGUOUS or alt_found:
-            return alt_found
-    # The chosen output library is also a source, but user roots and the HF cache
-    # retain precedence. A missing external destination must not break local discovery.
+
+def _header_shape(path, name):
+    """The shape of tensor `name` in a .safetensors header, or None (unreadable, or no such tensor)."""
     try:
-        _download_parent, saved_path = model_destinations.destination(w, models_dir, prefs)
-    except ValueError:
+        with open(path, "rb") as f:
+            n = struct.unpack("<Q", f.read(8))[0]
+            if n > 100_000_000:
+                return None
+            return tuple(json.loads(f.read(n)).get(name, {}).get("shape") or ()) or None
+    except (OSError, ValueError, struct.error):
         return None
-    if os.path.isfile(saved_path) and _valid_safetensors(saved_path, min_bytes):
-        return saved_path
-    return None
+
+
+def is_other_file(path, signature):
+    """True only when the header proves `path` is not the file `signature` describes (the tensor is there at
+    another shape); a file it can't read, or one without the tensor (another format), is never called wrong."""
+    if not signature:
+        return False
+    got = _header_shape(path, signature[0])
+    return got is not None and got != tuple(signature[1])
+
+
+def repair_links(prefs, models_dir, log=print):
+    """Prefs pointing at another model's file, found by ModelFile.signature: moved to the right file when one is
+    set for another model or sits in the models folder under this file's own name, else cleared so Download models
+    for me fetches it. A file in the models folder under one model's name holding another's goes to that one's name
+    when it is free, with the prefs on it, so the first model's download doesn't link it again. Klein 9B's FLUX.2 VAE
+    and Z-Image's FLUX.1 VAE were both saved as models/ae.safetensors before 9.0.5. Returns True when prefs changed."""
+    try:
+        sys.path.insert(0, os.path.join(REPO_DIR, "src"))
+        from fizgig.families.registry import FAMILIES as reg
+    except Exception:
+        return False
+    files = [f for d in reg.values() for f in d.model_files if getattr(f, "signature", ())]
+
+    def where(v):
+        v = str(v or "").strip()
+        return v if not v or os.path.isabs(v) else os.path.normpath(os.path.join(REPO_DIR, v))
+
+    def same(a, b):
+        return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+    def own(f):
+        return os.path.join(models_dir, f.local_name or os.path.basename(f.path))
+
+    changed = False
+    for f in files:                           # a models-folder file under this name holding another model's
+        p = own(f)
+        if not (os.path.isfile(p) and is_other_file(p, f.signature)):
+            continue
+        other = next((o for o in files if o.signature != f.signature and not is_other_file(p, o.signature)
+                      and _header_shape(p, o.signature[0]) is not None), None)
+        if other is None:
+            continue
+        if os.path.exists(own(other)):          # a second copy: its prefs go to the one under the right name, and
+            if is_other_file(own(other), other.signature):     # this model's download replaces it
+                continue
+            log(f"  [moved] {os.path.basename(p)} holds {other.label}'s file: its rows now use "
+                f"{os.path.basename(own(other))}")
+        else:
+            try:
+                os.replace(p, own(other))
+            except OSError:
+                continue
+            log(f"  [moved] {os.path.basename(p)} -> {os.path.basename(own(other))}: it is {other.label}'s file")
+        for k, v in list(prefs.items()):
+            if isinstance(v, str) and v.strip() and same(where(v), p):
+                prefs[k] = own(other)
+        changed = True
+    for f in files:                           # a pref on another model's file
+        p = where(prefs.get(f.pref_key))
+        if not (p and os.path.isfile(p) and is_other_file(p, f.signature)):
+            continue
+        cands = [own(f)] + [where(prefs.get(o.pref_key)) for o in files if o.signature == f.signature]
+        good = next((c for c in cands if c and os.path.isfile(c) and not is_other_file(c, f.signature)
+                     and _header_shape(c, f.signature[0]) is not None), "")
+        prefs[f.pref_key] = good
+        log(f"  [fixed] {f.pref_key} pointed at another model's file ({os.path.basename(p)}): "
+            + (f"now {os.path.basename(good)}" if good else "cleared, so Download models for me fetches it"))
+        changed = True
+    return changed
 
 
 def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, scan_cache=None, repo_dir=None):
@@ -485,6 +531,7 @@ def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, sca
         else:
             from fizgig.utils import hf_public
             got = hf_public.download(repo_id=w.repo, filename=w.path_in_repo, local_dir=download_parent,
+                                     revision=getattr(w, "revision", None),
                                      token=token or os.environ.get("HF_TOKEN") or None, log=log)
     except Exception as e:
         name = type(e).__name__
@@ -499,21 +546,40 @@ def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, sca
             log(f"  [fail] {w.filename}: {name}: {e}")
         return False
 
-    # Validate the downloaded artifact before moving it into another application's library.
+    # The canonical catalog may request conversion of a non-safetensors source.
+    # Validate the finished artifact before publishing it into a shared model library.
     got = os.path.abspath(got)
-    if not _valid_safetensors(got, min_bytes):
-        log(f"  [fail] {w.filename} downloaded but failed verification — leaving it for a re-run")
-        return False
-    if os.path.normcase(got) != os.path.normcase(dest):
+    if getattr(w, "convert", "") and os.path.normcase(got) != os.path.normcase(dest):
+        import importlib
+        import tempfile
+        mod, fn = w.convert.split(":")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.replace(got, dest)
-        d = os.path.dirname(got)
-        while os.path.normcase(d) != os.path.normcase(download_parent):
-            try:
-                os.rmdir(d)
-            except OSError:
-                break
-            d = os.path.dirname(d)
+        try:
+            with tempfile.TemporaryDirectory(dir=os.path.dirname(dest)) as staging:
+                converted = os.path.join(staging, w.filename)
+                log(f"  [conv] {os.path.basename(got)} -> {w.filename}")
+                getattr(importlib.import_module(mod), fn)(got, converted)
+                if not _valid_safetensors(converted, min_bytes) or is_other_file(converted, w.signature):
+                    raise ValueError("converted model failed verification")
+                os.replace(converted, dest)
+            os.remove(got)
+        except Exception as e:
+            log(f"  [fail] {w.filename}: {type(e).__name__}: {e}")
+            return False
+    else:
+        if not _valid_safetensors(got, min_bytes) or is_other_file(got, w.signature):
+            log(f"  [fail] {w.filename} downloaded but failed verification — leaving it for a re-run")
+            return False
+        if os.path.normcase(got) != os.path.normcase(dest):
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            os.replace(got, dest)
+    d = os.path.dirname(got)
+    while os.path.normcase(d) != os.path.normcase(download_parent):
+        try:
+            os.rmdir(d)
+        except OSError:
+            break
+        d = os.path.dirname(d)
 
     prefs[w.pref_key] = dest
     log(f"  [done] {w.filename}")
@@ -523,14 +589,13 @@ def fetch_weight(w, models_dir, prefs, token=None, log=print, dry_run=False, sca
 def fetch_tool(spec, log=print, dry_run=False):
     """Warm a by-name model's cache. Never fatal — these all re-download on demand anyway."""
     model_id, gb, note = spec
-    if model_id.startswith("insightface:"):
-        # Cheap presence check first. Unlike the HF downloads, warming this one means actually
-        # constructing FaceAnalysis and letting onnxruntime load the models — several seconds of
-        # console noise. Both family buttons fetch the tools, so that would otherwise happen
-        # twice for anyone who trains with both families.
-        name = model_id.split(":", 1)[1]
-        home = os.environ.get("INSIGHTFACE_HOME") or os.path.expanduser("~/.insightface")
-        if os.path.isdir(os.path.join(home, "models", name)):
+    if model_id.startswith("faces:"):
+        # The face finder's two files + AdaFace ViT (face_utils.ensure_face_models: pinned, checksummed)
+        from fizgig import face_utils as F
+        have = os.path.isfile(F.ADAFACE_FILE["dest"]) and all(
+            os.path.isfile(os.path.join(F.insightface_root(), "models", "buffalo_l", n))
+            for n in F.INSIGHTFACE_FILES["files"])
+        if have:
             log(f"  [ok]   {model_id} — already present")
             return True
     if model_id.startswith("masks:"):
@@ -543,14 +608,9 @@ def fetch_tool(spec, log=print, dry_run=False):
     if dry_run:
         return True
     try:
-        if model_id.startswith("insightface:"):
-            # No public download API — instantiating is what actually populates ~/.insightface,
-            # and it proves onnxruntime can load the model rather than just that bytes arrived.
-            from insightface.app import FaceAnalysis
-            app = FaceAnalysis(name=model_id.split(":", 1)[1],
-                               allowed_modules=["detection", "genderage"],
-                               providers=["CPUExecutionProvider"])
-            app.prepare(ctx_id=-1)
+        if model_id.startswith("faces:"):
+            from fizgig.face_utils import ensure_face_models
+            ensure_face_models(log=log)
         elif model_id.startswith("masks:"):
             # Make masks' segmenter: the same download and hash check as its first use (dataset/automask.py)
             from fizgig.dataset import automask
@@ -587,8 +647,11 @@ def fetch_tool(spec, log=print, dry_run=False):
 
 
 def _chosen(w, choices):
-    """The build to fetch for a file with a choice: {pref_key: "main" | "alt"} picks one and lets it replace the other
-    (so a pref on the other moves); without a pick, the main file as before, the user's own file kept."""
+    """Select the proposed download build, without overriding an existing user path.
+    The web page sends a choice for each select even when the user did not
+    intentionally change it. Only clearing the saved path authorizes a new download.
+    The upstream switch_from metadata is retained for catalog provenance, not as
+    permission to replace a fork user's configured file."""
     pick = (choices or {}).get(getattr(w, "pref_key", ""))
     if getattr(w, "alt", None) is None or not getattr(w, "fetch_choice_enabled", True) or pick not in ("main", "alt"):     # the strangers pack has no build to pick
         return w
@@ -620,6 +683,8 @@ def fetch(families, models_dir=None, repo_dir=REPO_DIR, token=None, include_opti
         os.makedirs(models_dir, exist_ok=True)
     prefs = _load_prefs(prefs_file)
     prefs_before = dict(prefs)
+    if not dry_run:
+        repair_links(prefs, models_dir, log=log)
     log(f"[prefs] Using {prefs_file}")
 
     planned = [_chosen(w, choices) for fam in families if fam in FAMILIES for w in FAMILIES[fam]
@@ -684,7 +749,8 @@ def main():
         description="Download Fizgig's model files and write them into Preferences.")
     p.add_argument("--family", action="append", choices=["klein", "minimax", "tools", *DESCRIBED],
                    help="Repeatable. Krea 2 needs no HF account; Klein is gated.")
-    p.add_argument("--all", action="store_true", help="Every family, including the helper models.")
+    p.add_argument("--all", action="store_true",
+                   help="Every family in the download catalog, including the helper models.")
     p.add_argument("--include-optional", action="store_true",
                    help="Also fetch the optional files (Krea 2 Turbo DiT ~13 GB, MiniMax ref2va DiT ~21 GB, "
                         "SDXL's separate VAE, Anima's Turbo LoRA).")
@@ -711,7 +777,7 @@ def main():
         except Exception:
             pass
 
-    families = ["krea2", "klein", "minimax", "tools"] if a.all else (a.family or [])
+    families = [*FAMILIES, "tools"] if a.all else (a.family or [])
     if not families:
         p.error("pick --family krea2|klein|tools (repeatable), or --all")
 
@@ -719,6 +785,12 @@ def main():
     ok = fetch(families, models_dir=a.models_dir, token=a.token,
                include_optional=a.include_optional, dry_run=a.dry_run,
                choices=choices, prefs_file=a.prefs_file)
+    if "minimax" in families and not a.dry_run:      # H3's quick-preview decoder (taeh3) comes with its models
+        try:
+            from fizgig.minimax import taeh3
+            taeh3.fetch(os.path.abspath(a.models_dir) if a.models_dir else None, log=print)
+        except Exception as e:
+            print(f"H3 quick-preview decoder: skipped ({type(e).__name__}: {e})")
     sys.exit(0 if ok else 1)
 
 

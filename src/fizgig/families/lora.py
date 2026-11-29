@@ -109,6 +109,29 @@ class _MeterSlot:
 METER = _MeterSlot()
 
 
+
+class _LoraLowp(torch.autograd.Function):
+    """A trainable LoRA as OneTrainer computes it (#221): the weights stay fp32 (the optimizer's copy), the multiplies run
+    in the activations' bf16, and the backward keeps the layer's input once in bf16 (plus the rank-r intermediate), not
+    an fp32 copy - what made the checkpoint-inside-compile placement double MOSS's peak."""
+
+    @staticmethod
+    def forward(ctx, x, wd, wu, scale):
+        xd = torch.nn.functional.linear(x, wd.to(x.dtype))
+        out = torch.nn.functional.linear(xd, wu.to(x.dtype)) * scale
+        ctx.save_for_backward(x, xd, wd, wu)
+        ctx.scale = scale
+        return out
+
+    @staticmethod
+    def backward(ctx, g):
+        x, xd, wd, wu = ctx.saved_tensors
+        g = g.to(x.dtype) * ctx.scale
+        gxd = g @ wu.to(x.dtype)
+        g2, xd2, gxd2, x2 = (a.reshape(-1, a.shape[-1]) for a in (g, xd, gxd, x))
+        return (gxd @ wd.to(x.dtype), (gxd2.t() @ x2).to(wd.dtype), (g2.t() @ xd2).to(wu.dtype), None)
+
+
 class LoRALinear(nn.Module):
     def __init__(self, base: nn.Linear):
         super().__init__()
@@ -163,6 +186,10 @@ class LoRALinear(nn.Module):
             if s:
                 if isinstance(ad, (LoKR, LoHa)):
                     out = out + (s * ad(x)).to(out.dtype)
+                    continue
+                if ad[0].weight.requires_grad and ad[0].weight.dtype != x.dtype and x.dtype in (torch.bfloat16, torch.float16):
+                    # fp32 weights (the optimizer's copy), bf16 multiplies, the input kept once in bf16 for the backward (#221)
+                    out = out + _LoraLowp.apply(x, ad[0].weight, ad[1].weight, float(s)).to(out.dtype)
                     continue
                 lx = ad(x.to(ad[0].weight.dtype))
                 if lx.dtype == out.dtype:
@@ -238,6 +265,33 @@ class LoRAConv(nn.Module):
             if s:
                 out = torch.add(out, ad(x.to(ad[0].weight.dtype)).to(out.dtype), alpha=float(s))
         return out
+
+
+def _squeeze_mix(As, Bs, keep, report=None):
+    """One mix's rank-concatenated factors (As: [r_i, in, ...], Bs: [out, r_i, ...], scales in B) as one pair with
+    the same product at the rank it needs: the SVD of B·A through two QRs (no out x in matrix), cut to the largest
+    part's rank, or more where that keeps under `keep` of the energy; never above the concatenation."""
+    A, B = torch.cat(As, 0), torch.cat(Bs, 1)
+    R, a_tail, b_tail = A.shape[0], A.shape[1:], B.shape[2:]
+    if any(d != 1 for d in b_tail):                  # an up factor that isn't 1x1: leave the mix concatenated
+        return As, Bs
+    A2, B2 = A.reshape(R, -1).float(), B.reshape(B.shape[0], R).float()
+    Qb, Rb = torch.linalg.qr(B2)
+    Qa, Ra = torch.linalg.qr(A2.T)
+    U, S, Vh = torch.linalg.svd(Rb @ Ra.T, full_matrices=False)
+    energy = S.square()
+    total = float(energy.sum())
+    need = int((energy.cumsum(0) < keep * total).sum()) + 1 if total > 0 else 1
+    k = min(S.numel(), max(max(a.shape[0] for a in As), need))
+    root = S[:k].sqrt()
+    A_new = ((root[:, None] * Vh[:k]) @ Qa.T).reshape(k, *a_tail)
+    B_new = (Qb @ (U[:, :k] * root)).reshape(B.shape[0], k, *b_tail)
+    if report is not None:
+        kept = float(energy[:k].sum()) / total if total > 0 else 1.0
+        report["from"] = max(report.get("from", 0), R)
+        report["to"] = max(report.get("to", 0), k)
+        report["kept"] = min(report.get("kept", 1.0), kept)
+    return [A_new], [B_new]
 
 
 class FamilyLoRA:
@@ -441,6 +495,18 @@ class FamilyLoRA:
         self._apply(name)
         return n
 
+    def add_zero(self, name):
+        """A frozen adapter that changes nothing at any strength: rank 1 with an all-zero up matrix, on one of the
+        model's own LoRA targets at its real size. Studio with no LoRA loaded attaches it as the primary, so the base
+        model renders through the same path as with a LoRA. Returns 1."""
+        full = next(k for k in sorted(self.wrapped) if isinstance(self.wrapped[k], LoRALinear))
+        w = self.wrapped[full]
+        w.add(name, 1, 1, False, torch.zeros(1, w.base.in_features), torch.zeros(w.base.out_features, 1))
+        self._frozen[name] = {"alpha_rank": {full: 1.0}, "load": 1.0, "on": True, "block_mult": {}, "block_on": {},
+                              "outside_on": True, "path": "", "biases": [], "bias_saved": []}
+        self._apply(name)
+        return 1
+
     def _read_biases(self, path):
         """A file's bias deltas (`<module>.diff_b`, e.g. Krea 2's turbo LoRA on its input, timestep and output
         layers - a low-rank pair cannot carry them): [(module name, delta on CPU)] for Linears with a matching bias."""
@@ -563,18 +629,26 @@ class FamilyLoRA:
         self._frozen.pop(name, None)
 
     def move_adapter(self, name, device):
-        """Move one frozen adapter's weights (e.g. a speed LoRA parked on CPU between previews)."""
+        """Move one frozen adapter's weights (e.g. a speed LoRA parked on CPU between previews). Moved to the CPU it is
+        marked parked: block swap's moves and swaps then leave it there (#405)."""
+        parked = torch.device(device).type == "cpu"
         for w in self.wrapped.values():
             if name in w.adapters:
                 w.adapters[name].to(device)
+                w.adapters[name]._fizgig_parked = parked
 
     # ---- bake: what is live now, as one standard LoRA in the family format ------------------------
     @torch.no_grad()
-    def bake(self, names, dtype=torch.bfloat16):
+    def bake(self, names, dtype=torch.bfloat16, mixes=(), report=None, keep=0.999):
         """One LoRA state dict equal to the named adapters as currently set (strengths, block settings, on/off),
         in the family's key format. Several adapters on a module are rank-concatenated with their scales folded
-        into the up weights, so alpha = total rank (scale 1). Returns (state_dict, {module: rank})."""
+        into the up weights, so alpha = total rank (scale 1). Returns (state_dict, {module: rank}).
+        `mixes`: groups of names that are one LoRA's mix (a run's epochs, a LoRA mix). A group's concatenation is
+        brought back down by an SVD of its product (#411: twenty r128 epochs saved at r2560), to its largest file's
+        rank or more where `keep` of the delta's energy needs more; `report` (a dict) gets the ranks and the share
+        kept."""
         sd, ranks = {}, {}
+        group_of = {n: i for i, g in enumerate(mixes) for n in g}
         for full, w in self.wrapped.items():
             live = [(n, w.scales[n]) for n in names if n in w.adapters and w.scales.get(n, 0.0)]
             if not live:
@@ -588,9 +662,10 @@ class FamilyLoRA:
                 sd[f"{stem}.alpha"] = torch.tensor(1.0)
                 ranks[full] = 0
                 continue
-            As, Bs = [], []
+            parts = {}                             # group (a mix's index, else the name) -> ([A], [B])
             for n, sc in live:
                 ad = w.adapters[n]
+                As, Bs = parts.setdefault(group_of.get(n, n), ([], []))
                 if isinstance(ad, (LoKR, LoHa)):   # Kronecker / Hadamard delta: SVD to a rank <= 64 LoRA
                     U, S, Vh = torch.linalg.svd(ad.delta(), full_matrices=False)
                     k = min(64, S.numel())
@@ -601,6 +676,12 @@ class FamilyLoRA:
                 a, b = ad
                 As.append(a.weight.float())
                 Bs.append(b.weight.float() * sc)
+            As, Bs = [], []
+            for g, (ga, gb) in parts.items():
+                if len(ga) > 1 and isinstance(g, int):
+                    ga, gb = _squeeze_mix(ga, gb, keep, report)
+                As += ga
+                Bs += gb
             A, B = torch.cat(As, 0), torch.cat(Bs, 1)
             ka, kb, kal = self._keys(full)
             sd[ka] = A.to("cpu", dtype).contiguous()
@@ -629,13 +710,18 @@ class FamilyLoRA:
 
     def save(self, path, metadata=None, dtype=torch.bfloat16):
         from safetensors.torch import save_file
-        save_file(self.state_dict(dtype), path, metadata={k: str(v) for k, v in (metadata or {}).items()})
+        sd = self.state_dict(dtype)
+        if self.desc.lora.save_fused:
+            sd = self.driver.export_lora_state_dict(sd)
+        save_file(sd, path, metadata={k: str(v) for k, v in (metadata or {}).items()})
 
     @torch.no_grad()
     def load_trainable(self, path):
         """Restore the trainable adapter from a file saved by save(). Returns modules matched."""
         from safetensors.torch import load_file
         sd = load_file(path)
+        if self.desc.lora.save_fused:                # saved in the checkpoint's layout: back onto the split Linears
+            sd = self.driver.convert_lora_state_dict(sd)
         n = 0
         for full, w in self.wrapped.items():
             if TRAINABLE not in w.adapters:
