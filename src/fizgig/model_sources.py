@@ -79,7 +79,10 @@ def _find_in_roots(weight, roots, validate, min_bytes, cache=None):
     suffix = tuple(weight.path_in_repo.split("/"))
     repo = tuple(part.casefold() for part in weight.repo.split("/") if part)
     repo_suffix = repo + tuple(part.casefold() for part in suffix)
-    names = {weight.filename, suffix[-1]}
+    # A conversion input is not the installed model, even if it has a valid tensor header.
+    names = {weight.filename}
+    if not getattr(weight, "convert", ""):
+        names.add(suffix[-1])
     matches = {}
     # Reuse each directory listing across weights in one search/download invocation. Without
     # this, a large shared ComfyUI tree gets traversed once PER model file.
@@ -152,12 +155,17 @@ def resolve_weight(weight, roots, models_dir, validate, min_bytes, cache=None):
         return AMBIGUOUS
     if found:
         return found
-    try:
-        cached = try_to_load_from_cache(weight.repo, weight.path_in_repo)
-    except (OSError, ValueError):
-        cached = None
-    if isinstance(cached, str) and validate(cached, min_bytes):
-        return os.path.abspath(cached)
+    # HF caches contain the upstream source, not the converted installation artifact.
+    # Let the downloader resolve the pinned source and perform the declared conversion.
+    if not getattr(weight, "convert", ""):
+        revision = getattr(weight, "revision", None)
+        try:
+            cached = (try_to_load_from_cache(weight.repo, weight.path_in_repo, revision=revision)
+                      if revision else try_to_load_from_cache(weight.repo, weight.path_in_repo))
+        except (OSError, ValueError):
+            cached = None
+        if isinstance(cached, str) and validate(cached, min_bytes):
+            return os.path.abspath(cached)
     for root in (*automatic_roots(), Path(models_dir).absolute()):
         found = _find_in_roots(weight, (root,), validate, min_bytes, cache=cache)
         if found is AMBIGUOUS:
