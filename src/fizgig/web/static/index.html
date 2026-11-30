@@ -35,6 +35,7 @@
   <link rel="stylesheet" href="/style.css" onerror="fizgigRetry(this)">
   <link rel="stylesheet" href="/fork/model-library.css" onerror="fizgigRetry(this)">
   <link rel="stylesheet" href="/fork/caption-rules.css" onerror="fizgigRetry(this)">
+  <link rel="stylesheet" href="/fork/sequence-studio.css" onerror="fizgigRetry(this)">
 </head>
 <body>
   <header class="window-titlebar">
@@ -99,6 +100,7 @@
           <button class="tab-item" data-tab="outputs"><i></i><span>Runs &amp; outputs</span></button>
           <button class="tab-item" data-tab="profiler"><i></i><span>Profiler</span></button>
           <button class="tab-item" data-tab="studio"><i></i><span>Studio</span></button>
+          <button class="tab-item" data-tab="sequence"><i></i><span>Sequence Studio</span></button>
           <button class="tab-item" data-tab="royale"><i></i><span>LoRA Royale</span></button>
           <button class="tab-item" data-tab="refmod"><i></i><span>RefMod Toolkit</span></button>
           <button class="tab-item" data-tab="extract"><i></i><span>Extract</span></button>
@@ -1324,6 +1326,44 @@
           </div>
         </section>
 
+        <section id="tab-sequence" class="tab-panel">
+          <div class="tab-banner"><h1>Sequence Studio</h1><p>Experimental image sequence to video workbench. Compare ordered keystones, inferred motion and H3 generation strategies.</p></div>
+          <fieldset id="seqEditor">
+            <div class="section-card"><div class="card-title">Project and timeline</div><div class="card-content">
+              <div class="seq-actions"><label>Project <input id="seqName" type="text"></label><button type="button" class="btn" id="seqNew">New</button><button type="button" class="btn" id="seqExport">Export JSON</button><label>Import JSON <input type="file" accept=".json" id="seqImport"></label></div>
+              <div class="seq-drop" id="seqAnchorDrop"><strong>Timeline keystones</strong> · Drop ordered photos here or <input type="file" id="seqAddAnchors" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif" multiple></div>
+              <div class="seq-actions"><label>Native clip frames <input type="number" id="seqFrames" min="5" step="17"></label><span class="seq-note" id="seqReadout"></span></div>
+              <div class="seq-timeline" id="seqTimeline" aria-label="Draggable anchor frame timeline"></div>
+              <p class="seq-note">Drag numbered markers to adjust playback time. Drag photo cards or use arrows to reorder at existing positions. Capture timestamps are separate.</p>
+              <div id="seqAnchors" class="seq-cards"></div>
+              <div class="seq-actions"><button type="button" class="btn" id="seqUseTimes" disabled>Apply relative capture spacing</button><span class="seq-note" id="seqTimeNote"></span></div>
+              <div class="seq-drop" id="seqRefDrop"><strong>Appearance references</strong> · Drop photos here or <input type="file" id="seqAddRefs" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif" multiple></div>
+              <p id="seqRefHelp" class="seq-note">Reference photos do not have frame positions.</p><div id="seqRefs" class="seq-cards"></div>
+            </div></div>
+            <div class="section-card"><div class="card-title">Caption and infer</div><div class="card-content">
+              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button></div>
+              <label class="seq-field"><span>Global continuity prompt</span><textarea id="seqGlobal" rows="3"></textarea></label>
+              <details><summary>Editable caption instructions</summary>
+                <label class="seq-field"><span>Keystone analysis</span><textarea id="seqAnchorInstruction" rows="4"></textarea></label>
+                <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
+                <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
+              </details>
+              <div id="seqGaps"></div>
+            </div></div>
+            <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
+              <label class="seq-field"><span>Render strategy</span><select id="seqMode"><option value="pairwise">Pairwise FL2VA clips</option><option value="window">One multi-anchor window</option><option value="continuation">Multi-anchor continuation</option></select></label>
+              <p id="seqModeHelp" class="seq-note"></p><div id="seqSettings" class="seq-settings"></div>
+              <label class="seq-field"><span>Optional window prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions."></textarea></label>
+              <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Compile window prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
+            </div></div>
+          </fieldset>
+          <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div></div>
+          <div class="section-card"><div class="card-title">Experiment results</div><div class="card-content">
+            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><span id="seqQueueStatus" class="seq-note"></span></div>
+            <p class="seq-note">Results retain the prompt, guides, seed and settings. The spike does not yet enforce pixel-exact frames, retime, or assemble separate clips.</p><div id="seqJobs"></div>
+          </div></div>
+        </section>
+
         <section id="tab-profiler" class="tab-panel">
           <div class="tab-banner">
             <h1>Profiler</h1>
@@ -2441,6 +2481,7 @@
   <script src="/qrcode.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/model-library.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/caption-rules.js" onerror="fizgigRetry(this)"></script>
+  <script src="/fork/sequence-studio.js" onerror="fizgigRetry(this)"></script>
   <script src="/app.js" onerror="fizgigRetry(this)"></script>
 </body>
 </html>
