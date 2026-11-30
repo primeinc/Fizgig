@@ -12,6 +12,8 @@ on:
       - 'src/fizgig/web/static/**'
       - 'checks/test_mask_recipes.py'
       - 'checks/mask_recipe_acceptance.py'
+      - 'checks/mask_recipe_real_checkpoint.py'
+      - 'src/fizgig/sam3/**'
       - '.github/workflows/mask-recipe-acceptance.yml'
 permissions:
   contents: read
@@ -41,4 +43,28 @@ jobs:
         with:
           name: mask-recipe-evidence
           path: mask-recipe-evidence/
+          if-no-files-found: warn
+  checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU inference dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - name: Real SAM 3.1 detection, weighted reuse, redacted pixels
+        run: python -u checks/mask_recipe_real_checkpoint.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mask-real-evidence
+          path: |
+            mask-real-evidence/*.png
+            mask-real-evidence/results.json
           if-no-files-found: warn

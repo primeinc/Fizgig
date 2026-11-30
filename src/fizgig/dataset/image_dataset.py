@@ -702,7 +702,7 @@ class BucketBatchManager:
                     bw, bh = it.bucket_size
                     if abs(bw / lw - bh / lh) < 1e-6:           # the latent is the bucket's grid, the right way round
                         m = load_mask(it.mask_path, it.original_size, it.bucket_size, (lh, lw))
-                    if getattr(it, "strict_mask", False) and (m is None or not np.isneginf(m).any()):
+                    if getattr(it, "strict_mask", False) and (m is None or not requires_masked_training(it.mask_path)):
                         raise ValueError(f"{it.mask_path}: hard exclusion disappeared or does not match the latent grid; regenerate masks.")
                 masks.append(torch.from_numpy(m)[None] if m is not None else torch.ones(1, *lat.shape[-2:]))
             batch_tensor_data["loss_mask"] = masks
@@ -1505,6 +1505,13 @@ class ImageDataset(torch.utils.data.Dataset):
                 multi_items += bool(_alts)
                 multi_lines += 1 + len(_alts)
             _mdir = self.mask_directory or self.image_directory
+            # A separate mask directory may contain only mask files, not the corresponding pictures.
+            if _mdir and (not self.loss_masks or self.is_reg):
+                if _mask_names is None:
+                    _mask_names = folder_names(_mdir)
+                strict_path = mask_for_stem(_mdir, item_key, _mask_names)
+                if strict_path and requires_masked_training(strict_path):
+                    raise ValueError(f"{strict_path}: enable masked training and use this as subject data.")
             # a regularisation set's pictures train whole and plain: no mask, no Boost the face (an anchor for the kind
             # of thing they show, not a subject)
             if (self.loss_masks or (self.side_by_side_masks and item_key.startswith(SIDE_BY_SIDE))) and _mdir \

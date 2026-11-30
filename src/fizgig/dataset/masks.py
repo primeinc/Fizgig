@@ -249,6 +249,8 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         out = cv2.resize(px, (int(latent_hw[1]), int(latent_hw[0])), interpolation=cv2.INTER_AREA)
         out = np.clip(out, 0.0, 1.0)
         hard = hard_mask(path)
+        if recipe_mask_empty(path):
+            out.fill(-np.inf)  # an explicit skip edited during a run still contributes no direct or prior loss
         if hard is not None:
             if hard.size != tuple(image_size):
                 hard = hard.resize(tuple(image_size), Image.Resampling.NEAREST)

@@ -100,12 +100,12 @@ def _model_digest(path):
 
 class _LazySegmenter:
     """A cached preview can be recomposed even after the GPU model has unloaded."""
-    def __init__(self, path):
-        self.path = path
+    def __init__(self, path, log=print):
+        self.path, self.log = path, log
         self._fizgig_cache_key = _model_digest(path)
 
     def masks(self, arr, prompts):
-        return segmenter(self.path).masks(arr, prompts)
+        return segmenter(self.path, self.log).masks(arr, prompts)
 
 
 def segmenter(path, log=print):
@@ -255,7 +255,7 @@ def make_folder(folder, include, exclude, path, *, overwrite=False, subject=None
                 recipe=None):
     recipe = recipes.normalize(recipe) if recipe is not None else _legacy_recipe(include, exclude)
     with _use:
-        return _make_folder(segmenter(path, log), folder, include, exclude, overwrite, subject, detector, log,
+        return _make_folder(_LazySegmenter(path, log), folder, include, exclude, overwrite, subject, detector, log,
                             recipe=recipe)
 
 
