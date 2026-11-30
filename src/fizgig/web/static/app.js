@@ -12421,6 +12421,7 @@ function showTab(name) {
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();
   if (name === "studio") studioOpen();
+  if (name === "sequence" && window.FizgigSequenceStudio) window.FizgigSequenceStudio.open();
   if (name === "extract") extractOpen();
   if (name === "profiler") profilerOpen();
   if (name === "royale") royaleOpen();
@@ -13097,6 +13098,7 @@ function wire() {
   window.addEventListener("focus", catchUp);
   wireLightbox();
   wireStudio();
+  if (window.FizgigSequenceStudio) window.FizgigSequenceStudio.wire();
   clipLoopInit();                      // the clip panes' Repeat / Ping-pong (Studio and RefMod Toolkit)
   wirePrep();
   $("presetSave").addEventListener("click", presetSaveOpen);
