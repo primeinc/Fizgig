@@ -7,6 +7,14 @@ on:
       - 'src/fizgig/dataset/sammask.py'
       - 'src/fizgig/dataset/masks.py'
       - 'src/fizgig/dataset/prep.py'
+      - 'src/fizgig/dataset/image_dataset.py'
+      - 'src/fizgig/dataset/detail_crops.py'
+      - 'src/fizgig/families/driver.py'
+      - 'src/fizgig/families/train.py'
+      - 'src/fizgig/families/multi_person.py'
+      - 'src/fizgig/minimax/**'
+      - 'checks/test_minimax_masks.py'
+      - 'checks/test_batch_training.py'
       - 'src/fizgig/web/prep_jobs.py'
       - 'src/fizgig/web/server.py'
       - 'src/fizgig/web/static/**'
@@ -36,6 +44,8 @@ jobs:
           pip install torch --index-url https://download.pytorch.org/whl/cpu
           pip install -r checks/requirements.txt playwright==1.57.0
           python -m playwright install --with-deps chromium
+      - name: Focused mask and batch training contracts
+        run: python -m pytest -q checks/test_mask_recipes.py checks/test_minimax_masks.py checks/test_batch_training.py checks/test_detail_crops_refresh.py
       - name: Weighted masks and redaction through the production browser
         run: python -u checks/mask_recipe_acceptance.py
       - uses: actions/upload-artifact@v4

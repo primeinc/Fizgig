@@ -228,21 +228,27 @@ def test_real_dataset_skips_empty_and_loads_hard_mask(tmp_path, monkeypatch):
     folder, cache = tmp_path / "data", tmp_path / "cache"
     folder.mkdir()
     cache.mkdir()
-    arch = get_family("klein").arch_id
-    for name in ("empty", "hard", "plain"):
+    from fizgig.families.cache import save_latents, save_cond
+    desc = get_family("klein")
+    arch = desc.arch_id
+    for name in ("empty", "hard", "plain", "projected"):
         Image.new("RGB", (256, 256)).save(folder / f"{name}.png")
         (folder / f"{name}.txt").write_text("subject")
         item = ids.ItemInfo(str(folder / f"{name}.png"), "subject", (256, 256), (256, 256),
                             latent_cache_path=str(cache / f"{name}_0256x0256_{arch}.safetensors"))
         item.text_encoder_output_cache_path = str(cache / f"{name}_{arch}_te.safetensors")
-        side = 256 // ids.LATENT_SPATIAL_FACTOR[arch]
-        ids.save_latent_cache(item, torch.ones(128, side, side))
-        ids.save_text_encoder_output_cache(item, torch.zeros(4, 16))
+        side = 256 // desc.spatial_factor
+        save_latents(desc, item, torch.ones(128, side, side))
+        save_cond(desc, item, {"ctx_vec": torch.zeros(4, 16)})
         assert ids.ImageDataset.latent_cache_matches_reso(item.latent_cache_path, (256, 256), arch) is True
     masks.save_recipe_mask(folder / "empty-masklabel.png", np.zeros((256, 256), np.float32))
     hard = np.zeros((256, 256), bool)
     hard[:128] = True
     masks.save_recipe_mask(folder / "hard-masklabel.png", np.ones((256, 256), np.float32), hard)
+    # A nonempty pixel mask can become entirely excluded on the latent grid.
+    every_cell = np.zeros_like(hard)
+    every_cell[::desc.spatial_factor, ::desc.spatial_factor] = True
+    masks.save_recipe_mask(folder / "projected-masklabel.png", np.ones((256, 256), np.float32), every_cell)
 
     def dataset():
         return ids.ImageDataset(resolution=(256, 256), caption_extension=".txt", batch_size=1,

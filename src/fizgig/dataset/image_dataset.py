@@ -1528,6 +1528,14 @@ class ImageDataset(torch.utils.data.Dataset):
                     if not _why and recipe_mask_empty(item_info.mask_path):
                         logger.info("[masks] %s has an explicit empty mask; skipping this picture", item_key)
                         continue
+                    if not _why and item_info.strict_mask:
+                        factor = LATENT_SPATIAL_FACTOR.get(self.architecture) or getattr(self.family, "spatial_factor", None)
+                        if factor:
+                            bw, bh = bucket_reso
+                            projected = load_mask(item_info.mask_path, image_size, bucket_reso, (bh // factor, bw // factor))
+                            if projected is not None and np.isneginf(projected).all():
+                                logger.info("[masks] %s has no trainable latent cells; skipping this picture", item_key)
+                                continue
                     if _why:
                         if item_info.strict_mask or (_why != "can't be read" and recipe_mask(item_info.mask_path)):
                             raise ValueError(f"{item_info.mask_path}: {_why}; regenerate the weighted mask before training")

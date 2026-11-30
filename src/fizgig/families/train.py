@@ -3214,7 +3214,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                         scheduler.step()       # the schedule stays where one GPU's would be
                     continue
                 share_now[0]["steps"] += 1
-            if watch.excluded(batch):          # two failed AI recaptions and still stuck: no forward, no loss
+            # An explicit skip edited during a run can reach the loader after dataset preparation.
+            # Do not run a zero-loss optimizer step (momentum or weight decay could still move weights).
+            _raw_mask = batch.get("loss_mask")
+            _all_hard = torch.is_tensor(_raw_mask) and bool(torch.isneginf(_raw_mask).all())
+            if _all_hard or watch.excluded(batch):          # no forward, no loss
                 recorder.drop(step=i)
                 global_step += 1
                 progress.update(1)
