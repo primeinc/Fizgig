@@ -19,6 +19,9 @@ on:
       - 'src/fizgig/web/server.py'
       - 'src/fizgig/web/static/**'
       - 'checks/test_mask_recipes.py'
+      - 'checks/test_sammask.py'
+      - 'checks/test_masks.py'
+      - 'checks/test_clips_only_masks.py'
       - 'checks/mask_recipe_acceptance.py'
       - 'checks/mask_recipe_real_checkpoint.py'
       - 'src/fizgig/sam3/**'
@@ -45,7 +48,7 @@ jobs:
           pip install -r checks/requirements.txt playwright==1.57.0
           python -m playwright install --with-deps chromium
       - name: Focused mask and batch training contracts
-        run: python -m pytest -q checks/test_mask_recipes.py checks/test_minimax_masks.py checks/test_batch_training.py checks/test_detail_crops_refresh.py
+        run: python -m pytest -q checks/test_mask_recipes.py checks/test_minimax_masks.py checks/test_batch_training.py checks/test_detail_crops_refresh.py checks/test_sammask.py checks/test_masks.py checks/test_clips_only_masks.py
       - name: Weighted masks and redaction through the production browser
         run: python -u checks/mask_recipe_acceptance.py
       - uses: actions/upload-artifact@v4

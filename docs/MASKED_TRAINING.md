@@ -104,3 +104,7 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 **Each picture counts the same.** A picture with a small mask isn't trained more weakly than one with a big mask: the loss is scaled so every picture's weight is the same as without masks.
 
 **The saved LoRA says it was masked.** Its metadata carries `ss_masked_training`, `ss_mask_floor` and how many pictures had a mask.
+
+### Inference reuse
+
+Multiple uncached text prompts share the existing SAM detector's cached image backbone. Each distinct phrase still runs its own text-conditioned detection and refinement. While detections remain in the bounded in-memory cache, changing strengths, exclusion modes and redaction colors recomposes them without loading SAM again. The real-checkpoint acceptance test compares the shared-trunk detector against the original full-forward result and exercises overlapping person/face prompts.

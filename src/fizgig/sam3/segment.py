@@ -102,20 +102,35 @@ class SAM3Segmenter:
     def masks(self, image, prompts, threshold=0.5, refine=2, max_each=None):
         """image: uint8 (H, W, 3). prompts: short phrases. -> [{"prompt", "score", "box" (x1, y1, x2, y2) pixels,
         "mask" bool (H, W)}, ...], strongest first per prompt; max_each keeps that many per prompt (None = all)."""
+        prompts = list(dict.fromkeys(prompts))
+        if not prompts:
+            return []
         H, W = image.shape[:2]
         img = torch.from_numpy(np.array(image[..., :3], copy=True, order="C")).to(self.device, torch.float32) / 255.0
         frame = F.interpolate(img.permute(2, 0, 1)[None], size=(SIZE, SIZE), mode="bilinear").to(self.dtype)
+        # Reuse the vendored detector's existing cached-trunk path (also used by forward_video).
+        # A new text phrase needs its own detection/box refinement, but not another full-image ViT.
+        detector = self.model.detector
+        trunk = detector.backbone["vision_backbone"].trunk(frame)
+        resizer = detector.backbone["language_backbone"]["resizer"]
         found = []
         for prompt in prompts:
             emb, mask = self.encode(prompt)
-            res = self.model(frame, text_embeddings=emb, text_mask=mask, threshold=threshold, orig_size=(H, W))
+            res = detector.forward_from_trunk(trunk, resizer(emb), mask)
             probs = res["scores"][0].sigmoid()
             keep = probs > threshold
-            boxes, scores, ms = res["boxes"][0][keep], probs[keep], res["masks"][0][keep]
+            scores = probs[keep]
             order = scores.argsort(descending=True)[:max_each]
-            for i in order.tolist():
-                m = self._refine(img, ms[i], boxes[i], H, W, refine)
-                found.append({"prompt": prompt, "score": float(scores[i]), "box": [float(v) for v in boxes[i]],
+            if order.numel() == 0:
+                continue
+            boxes = res["boxes"][0][keep][order]
+            boxes = boxes * boxes.new_tensor([W, H, W, H])
+            # Only the retained instances need to be resized; interpolation is independent per mask.
+            ms = F.interpolate(res["masks"][0][keep][order][None], size=(H, W),
+                               mode="bilinear", align_corners=False)[0]
+            for score, box, coarse in zip(scores[order], boxes, ms):
+                m = self._refine(img, coarse, box, H, W, refine)
+                found.append({"prompt": prompt, "score": float(score), "box": [float(v) for v in box],
                               "mask": m.cpu().numpy()})
         return found
 

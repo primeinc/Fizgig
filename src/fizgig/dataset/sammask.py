@@ -136,7 +136,7 @@ def _unload_when_idle():
         with _lock:
             if _loaded["seg"] is None:
                 return
-            if time.time() - _loaded["used"] < IDLE_UNLOAD:
+            if time.time() - _loaded["used"] < IDLE_UNLOAD or _use.locked():
                 continue
         unload()
         return
