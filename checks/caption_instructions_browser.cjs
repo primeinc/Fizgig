@@ -106,6 +106,10 @@ async function exercise(phase) {
   check((await lookup("saved:Detail")).instruction === "Details of {concept}", "Save as changed its source");
   await saveAs("Copy", "Main {concept}\n\nCafé");
   check($("capExhaustiveOverride").value === "saved:Detail", "Save as did not copy override");
+  await saveAs("Override only concept", "No placeholder", "saved:Detail");
+  check($("capConceptRow").style.display !== "none", "Override's concept field is inaccessible");
+  choose("capTask", "saved:Copy");
+  editor();
   $("capInstr").value = "Do not overwrite";
   click("capInstrSaveAs");
   $("capPresetAsk").querySelector("input").value = "Scar";
@@ -132,6 +136,17 @@ async function exercise(phase) {
   const body = runBody();
   check(body.values.__caption_instruction.task === "saved:Scar" &&
     body.values.__caption_instruction.concept === "scar", "Run body missed active selection");
+  // Queue edit uses the queued selection until the user changes the task explicitly.
+  const originalContext = S.ctx, originalValues = S.values;
+  S.ctx = {kind:"queue", id:"probe"};
+  S.values = {...originalValues, __caption_instruction:{task:"saved:Copy",concept:"queued concept"}};
+  check(runBody().values.__caption_instruction.task === "saved:Copy", "Unrelated queue edit replaced the association");
+  choose("capTask", "saved:Detail");
+  check(runBody().values.__caption_instruction.task === "saved:Detail", "Explicit queue task selection was ignored");
+  S.ctx = originalContext; S.values = originalValues;
+  choose("capTask", "saved:Scar");
+  $("capConcept").value = "scar";
+  $("capConcept").dispatchEvent(new Event("input", {bubbles:true}));
   const plan = await api("/api/plan", body);
   const cmd = plan.stages.find(s => s.name === "Training").cmd;
   const detailed = c => c[c.indexOf("--recaption_instruction_detailed") + 1];
@@ -188,7 +203,8 @@ async function exercise(phase) {
   editor();
   click("capInstrDelete");
   askButton("Delete");
-  await wait(async () => !(await lookup("saved:Copy")), "Delete did not remove named copy");
+  await wait(async () => !(await lookup("saved:Copy")) &&
+    $("capInstrStatus").textContent === "Deleted Copy.", "Delete did not remove named copy");
   // Explicitly clear a throwaway reference through the real UI.
   choose("capTask", "Custom…");
   await saveAs("Temporary target", "target", "");
@@ -199,7 +215,8 @@ async function exercise(phase) {
   askButton("Delete");
   await wait(() => $("capPresetAsk").textContent.includes("Temporary user"), "Missing dependency warning");
   askButton("Delete");
-  await wait(async () => !(await lookup("saved:Temporary target")), "Confirmed delete failed");
+  await wait(async () => !(await lookup("saved:Temporary target")) &&
+    $("capInstrStatus").textContent === "Deleted Temporary target.", "Confirmed delete failed");
   check((await lookup("saved:Temporary user")).exhaustive_override === "", "Dependent reference not cleared");
   choose("capTask", "saved:Scar");
   await wait(async () => (await api("/api/state")).captions.task === "saved:Scar", "Final selection was not persisted");
