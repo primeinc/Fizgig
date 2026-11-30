@@ -1234,8 +1234,8 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
         caption_concept=str(selection.get("concept", caption_state.get("concept")) or ""),
         send_only_swap=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
-    if (inputs["loss_watch"]["recaption"] and inputs["captioner"] and
-            not launch.multi_person_on(desc, inputs) and "exhaustive" in inputs["recaption_tasks"]):
+    if (selection.get("task") and inputs.get("loss_watch", {}).get("recaption") and inputs.get("captioner") and
+            not launch.multi_person_on(desc, inputs) and "exhaustive" in inputs.get("recaption_tasks", ())):
         inputs["caption_overrides"] = captions.recaption_overrides(prefs, selection.get("task"))
     # auto-recaption's trigger word per folder: a sub-folder's or another subject's own (the Captions tab's for it, else
     # the word its captions open with), never the training folder's
