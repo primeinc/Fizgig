@@ -10460,13 +10460,14 @@ function openInstr() {
 }
 
 async function capInstructionSaved(key, message, reopen = true) {
+  const previous = $("capTask").value;
   S.capSaved = {...capSettings(), task: key};
   await loadCaptionOptions();
   if (reopen) openInstr();
   capConceptShow();
   capSentShow();
   S.capSaved = capSettings();
-  capSelectForQueuedRun();
+  if (key !== previous) capSelectForQueuedRun();
   if (!S.capViewing) {
     try { await writeCapState(S.capSaved); }
     catch (e) { $("capInstrStatus").textContent = message + " Could not save the selection: " + e.message; return; }

@@ -148,7 +148,10 @@ async function exercise(phase) {
   $("capConcept").value = "scar";
   $("capConcept").dispatchEvent(new Event("input", {bubbles:true}));
   const plan = await api("/api/plan", body);
-  const cmd = plan.stages.find(s => s.name === "Training").cmd;
+  check(!plan.problems.length, "Training fixture rejected: " + plan.problems.join("; "));
+  const training = plan.stages.find(s => s.name === "Training");
+  check(!!training, "Missing Training stage: " + JSON.stringify(plan.stages));
+  const cmd = training.cmd;
   const detailed = c => c[c.indexOf("--recaption_instruction_detailed") + 1];
   check(detailed(cmd) === "Details of scar", "Server plan did not resolve the direct named override: " + detailed(cmd));
   const noOverride = await api("/api/plan", {...body, values:{...body.values, __caption_instruction:{task:""}}});

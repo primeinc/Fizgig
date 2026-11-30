@@ -28,7 +28,8 @@ root.mkdir(parents=True, exist_ok=True)
 if not Path(server.PREFS_FILE).exists():
     data = root / "photos"
     data.mkdir()
-    Image.new("RGB", (32, 32), "white").save(data / "one.png")
+    Image.new("RGB", (512, 512), "white").save(data / "one.png")
+    (data / "one.txt").write_text("A white square.", encoding="utf-8")
     prefs = {"welcome_v8_hidden": "1", "update_check": "0",
              "lora_output_dir": str(root / "out"), "cache_dir": str(root / "cache")}
     for mf in get("zimage").model_files:
