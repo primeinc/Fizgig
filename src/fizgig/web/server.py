@@ -4061,6 +4061,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "no mask"}, 404) if data is None else self._send(200, data, "image/png")
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
+        if path == "/api/masks/presets":
+            from fizgig.dataset import mask_recipe
+            return self.json({"presets": mask_recipe.presets()})
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
             from fizgig.dataset import automask, mask_recipe
             folder = (qs.get("folder") or [""])[0]
