@@ -72,3 +72,122 @@ def test_result_atomic_and_missing(tmp_path):
     write_result(result_path(tmp_path, ident), {"id": ident, "status": "failed", "error": "test"})
     assert read_result(tmp_path, ident)["error"] == "test"
     assert not list(result_path(tmp_path, ident).parent.glob("*.tmp"))
+
+
+def test_native_worker_encodes_explicit_guides_and_legacy_slots(tmp_path, monkeypatch):
+    from fizgig.scripts import studio_worker
+
+    a, b, r = [pic(tmp_path / f"{i}.png", i * 30) for i in range(3)]
+    seen = []
+
+    class Engine:
+        supports_keyframes = True
+        keyframe_slots = ("first", "last")
+
+        def encode_keyframe(self, image, width, height):
+            seen.append(("anchor", image.getpixel((0, 0))[0], width, height))
+            return ("latent", image.getpixel((0, 0))[0])
+
+        def encode_reference_image(self, image, width, height):
+            seen.append(("ref", image.getpixel((0, 0))[0], width, height))
+            return ("reference", image.getpixel((0, 0))[0])
+
+    eng = Engine()
+    monkeypatch.setitem(studio_worker.S, "kf", {})
+    guides = [{"path": a, "frame_index": 0}, {"path": b, "frame_index": 57},
+              {"path": r, "slot": "ref1"}]
+    kf, refs = studio_worker._cond(eng, {"keyframes": guides, "ref_mode": True}, 32, 32, 73)
+    assert kf == [(0, ("latent", 0)), (57, ("latent", 30))]
+    assert refs == [("reference", 60)]
+    # Moving an anchor reuses its encoded image, but must change its temporal index.
+    guides[1]["frame_index"] = 58
+    kf, refs = studio_worker._cond(eng, {"keyframes": guides, "ref_mode": True}, 32, 32, 73)
+    assert kf[1] == (58, ("latent", 30)) and len(seen) == 3
+    with pytest.raises(ValueError):
+        studio_worker._cond(eng, {"keyframes": guides, "ref_mode": False}, 32, 32, 73)
+    legacy = {"keyframes": [{"slot": "first", "path": a}, {"slot": "last", "path": b}]}
+    kf, refs = studio_worker._cond(eng, legacy, 32, 32, 22)
+    assert kf == [(0, ("latent", 0)), (21, ("latent", 30))] and refs is None
+
+
+def test_sequence_caption_request_uses_native_worker_and_excludes_training(tmp_path, monkeypatch):
+    from fizgig.web import server, captions, studio, studio_queue, tools
+
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    a, b = pic(uploads / "a.png", 10), pic(uploads / "b.png", 20)
+    weights = tmp_path / "qwen.safetensors"
+    weights.touch()
+    monkeypatch.setattr(server, "UPLOAD_FILES", str(uploads))
+    monkeypatch.setattr(server, "_gpu_training", lambda: False)
+    monkeypatch.setattr(server, "_training_waits", lambda: False)
+    monkeypatch.setattr(tools, "holding_gpu", lambda: False)
+    monkeypatch.setattr(studio, "generating", lambda: False)
+    monkeypatch.setattr(studio, "status", lambda: {"state": "idle"})
+    monkeypatch.setattr(studio_queue, "status", lambda: {"job": "", "left": 0, "paused": False})
+    monkeypatch.setattr(server, "load_prefs", lambda: {"pref": "chosen"})
+    monkeypatch.setattr(server, "captioner_for", lambda prefs: str(weights))
+    seen = []
+
+    def worker(*args, **kwargs):
+        seen.append((args, kwargs))
+        return {"id": kwargs["sequence_id"], "files": len(kwargs["only"])}
+
+    monkeypatch.setattr(captions, "ai_captions", worker)
+    body = {"paths": [b, a], "instruction": "Compare these ordered images.", "max_tokens": 512}
+    r = server._start_sequence_caption(body)
+    args, kw = seen[0]
+    assert args[:4] == ({"pref": "chosen"}, str(weights), str(uploads), captions.QWEN_KEY)
+    assert args[5:7] == (body["instruction"], 512) and args[9] is False
+    assert kw["only"] == [b, a] and kw["sequence_id"] == r["id"]
+    monkeypatch.setattr(studio, "generating", lambda: True)
+    with pytest.raises(ValueError, match="Studio"):
+        server._start_sequence_caption(body)
+    assert len(seen) == 1
+
+
+def test_sequence_http_routes_require_token_and_use_request_identity(monkeypatch):
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+    from fizgig.web import server, captions
+
+    ident = "a" * 32
+    seen = []
+    monkeypatch.setattr(server, "_start_sequence_caption", lambda b: seen.append(b) or {"id": ident})
+    monkeypatch.setattr(captions, "sequence_status", lambda i: {"id": i, "status": "done", "text": "test"})
+    monkeypatch.setattr(captions, "cancel_sequence", lambda i: {"ok": i == ident})
+
+    class Handler(server.Handler):
+        password = None
+        local_only = False
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+
+    def call(method, path, body=None, token=True):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        try:
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["X-Fizgig-Token"] = server.TOKEN
+            conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
+    try:
+        assert call("POST", "/api/captions/sequence", {"paths": []}, False)[0] == 403
+        assert seen == []
+        body = {"paths": ["a", "b"], "instruction": "test"}
+        assert call("POST", "/api/captions/sequence", body) == (200, {"id": ident})
+        assert seen == [body]
+        assert call("GET", "/api/captions/sequence?id=" + ident)[1]["text"] == "test"
+        assert call("POST", "/api/captions/sequence/cancel", {"id": ident}) == (200, {"ok": True})
+        assert call("POST", "/api/captions/sequence/cancel", {"id": "b" * 32}) == (200, {"ok": False})
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(3)
