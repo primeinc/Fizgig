@@ -166,6 +166,20 @@ def caption_ext(ext) -> str:
 AUDIO_EXTS = {".wav", ".mp3", ".flac", ".m4a"}
 
 _lock = threading.Lock()
+_submit_lock = threading.Lock()
+
+
+def _serialized_submit(fn):
+    """The caption and sequence actions share the same worker/job filenames."""
+    from functools import wraps
+
+    @wraps(fn)
+    def submit(*args, **kwargs):
+        with _submit_lock:
+            return fn(*args, **kwargs)
+    return submit
+
+
 _st = {"state": "idle", "job": "", "done": 0, "total": 0, "ok": 0, "fail": 0, "log": [], "model": "",
        "proc": None, "key": None, "ready": None, "job_proc": None}
 
@@ -470,6 +484,8 @@ def _reader(proc):
         if not line:
             continue
         with _lock:
+            if _st["proc"] is not proc:
+                continue  # a cancelled/replaced worker must not change the next job
             if line == "READY":
                 _st["ready"].set()
                 if _st["state"] == "loading":
@@ -523,9 +539,10 @@ def _popen(cmd, prefs, stdin=False):
                             errors="replace", env=_env(prefs), cwd=BASE_DIR, **kw)
 
 
+@_serialized_submit
 def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_tokens, trigger, overwrite, clips,
                 only=None, photos=True, ext=".txt", threshold=0.35, leave_out="", underscores=False, add_line=False,
-                first_line=False, clip_frames=1, replacement_rules=None):
+                first_line=False, clip_frames=1, replacement_rules=None, sequence_id=None):
     """Caption the folder's pictures (and clips) with a captioner from the registry (`model` is its label or key), or
     just `only` (a re-caption). The worker loads once and stays loaded for the next batch. A tagger keeps the tags
     scoring `threshold` or more, minus `leave_out` (comma-separated), underscores as spaces unless `underscores`.
@@ -549,7 +566,17 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
                          "No pictures or clips in the training folder.")
     if not only and not overwrite and not add_line:
         images = [p for p in images if not os.path.exists(os.path.splitext(p)[0] + ext)]
-    images, roots = _crop_images(images, overwrite or add_line or bool(only), ext)    # detail crops: at their largest size
+    if sequence_id is not None:
+        # Ordered photos, not training items. Do not follow detail-crop aliases.
+        from fizgig.sequence import result_path
+        if desc.key != QWEN_KEY or not only or len(images) != len(only) or not 1 <= len(images) <= desc.frames:
+            raise ValueError("Sequence captioning needs one to eight existing images and Qwen3-VL.")
+        sequence_result = result_path(JOB_DIR, sequence_id)
+        if sequence_result.exists():
+            raise ValueError("Sequence caption request ID already exists.")
+        roots = []
+    else:
+        images, roots = _crop_images(images, overwrite or add_line or bool(only), ext)    # detail crops: at their largest size
     if not images:
         raise ValueError("Every file already has a caption. Tick Overwrite to caption them again."
                          if not only else "That file isn't there any more.")
@@ -595,12 +622,15 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
     if desc.kind == "tags":
         job.update(threshold=min(max(float(threshold or 0.35), 0.01), 0.99), underscores=bool(underscores),
                    leave_out=[t.strip() for t in str(leave_out or "").split(",") if t.strip()])
+    if sequence_id is not None:
+        job["sequence"] = {"id": sequence_id, "paths": images, "result_path": str(sequence_result)}
     job_path = os.path.join(JOB_DIR, "job.json")
     with open(job_path, "w", encoding="utf-8") as f:
         json.dump(job, f)
     with _lock:
-        _st.update(job="re-caption" if only else "captions", done=0, total=len(images), ok=0, fail=0,
-                   crop_roots=roots, crop_ext=ext)
+        _st.update(job="sequence caption" if sequence_id else ("re-caption" if only else "captions"),
+                   done=0, total=1 if sequence_id else len(images), ok=0, fail=0,
+                   crop_roots=roots, crop_ext=ext, sequence_id=sequence_id)
         if _st["state"] == "loaded":
             _st["state"] = "running"                  # busy from now: a second job waits for this one
         ready, proc = _st["ready"], _st["proc"]
@@ -620,9 +650,42 @@ def ai_captions(prefs, captioner, folder, model, task_label, instruction, max_to
             pass
     threading.Thread(target=send, daemon=True).start()
     _log(f"Captioning {len(images)} file{'s' if len(images) != 1 else ''} with {model}")
-    return {"files": len(images)}
+    return {"files": len(images), **({"id": sequence_id} if sequence_id else {})}
 
 
+def sequence_status(request_id):
+    from fizgig.sequence import read_result, result_path
+    result_path(JOB_DIR, request_id)  # validate before looking up a request
+    with _lock:
+        active = (_st.get("sequence_id") == request_id and _st["state"] in ("loading", "running"))
+        if active:
+            return {"id": request_id, "status": _st["state"], "phase": _st.get("phase", "")}
+    result = read_result(JOB_DIR, request_id)
+    return result if result is not None else {
+        "id": request_id, "status": "failed",
+        "error": "The caption worker stopped or the request is unavailable; retry it.",
+    }
+
+
+@_serialized_submit
+def cancel_sequence(request_id):
+    """Cancel only the matching sequence request, not another caption job."""
+    from fizgig.sequence import result_path
+    result_path(JOB_DIR, request_id)
+    with _lock:
+        if _st.get("sequence_id") != request_id or _st["state"] not in ("loading", "running"):
+            return {"ok": False, "reason": "Request is no longer active."}
+    stopped = stop()
+    with _lock:
+        active = _st.get("sequence_id") == request_id and _st["state"] in ("loading", "running")
+    if stopped and not active:
+        from fizgig.sequence import read_result, write_result
+        if read_result(JOB_DIR, request_id) is None:
+            write_result(result_path(JOB_DIR, request_id), {"id": request_id, "status": "stopped"})
+    return {"ok": stopped}
+
+
+@_serialized_submit
 def translate(prefs, folder, skip_existing, ext=".txt"):
     """Add a Chinese translation to every caption (fizgig.scripts.translate_captions, its own process)."""
     if _busy():

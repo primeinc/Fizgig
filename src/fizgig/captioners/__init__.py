@@ -70,6 +70,7 @@ class CaptionRequest:
     task: str = ""                   # one of the description's tasks, when it has them
     instruction: str = ""            # the instruction, for a captioner that follows one
     max_new_tokens: int = 120
+    preserve_raw: bool = False       # structured responses must retain internal whitespace and line breaks
 
 
 @dataclass

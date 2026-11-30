@@ -2300,6 +2300,29 @@ def _start_ai_captions(b):
         replacement_rules=saved_rules["rules"] if saved_rules["enabled"] else [])
 
 
+def _start_sequence_caption(b):
+    """Caption ordered uploaded images without writing training sidecars."""
+    import uuid
+    from fizgig.sequence import caption_inputs
+    from fizgig.web import tools
+
+    paths, instruction, tokens = caption_inputs(b, UPLOAD_FILES)
+    q = studio_queue.status()
+    if _gpu_training() or _training_waits() or tools.holding_gpu():
+        raise ValueError("The GPU is in use by another task. Wait for it to finish.")
+    if studio.generating() or q["job"] or (q["left"] and not q["paused"]):
+        raise ValueError("Wait for Studio renders to finish, or pause its queue.")
+    if studio.status()["state"] != "idle":
+        raise ValueError("Save any Studio preview, then Unload Studio before captioning.")
+    prefs = load_prefs()
+    cap = captioner_for(prefs)
+    if not cap or not os.path.isfile(cap):
+        raise ValueError("Set the Qwen3-VL caption model in Preferences first.")
+    return captions.ai_captions(
+        prefs, cap, UPLOAD_FILES, captions.QWEN_KEY, "", instruction, tokens, "",
+        True, False, only=paths, sequence_id=uuid.uuid4().hex)
+
+
 def _queue_starter(item):
     """For webqueue.start_next: (True, "") once the item's run has started; (False, "wait: ...") while the GPU is
     busy elsewhere (this run, a caption job); (False, why) when it can't start."""
@@ -4094,6 +4117,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(prep_jobs.status(int((qs.get("since") or ["0"])[0] or 0)))
         if path == "/api/look/status":
             return self.json(prep_jobs.look_status())
+        if path == "/api/captions/sequence":
+            try:
+                return self.json(captions.sequence_status((qs.get("id") or [""])[0]))
+            except (ValueError, OSError) as exc:
+                return self.json({"error": str(exc)}, 400)
         if path == "/api/captions/status":
             return self.json(captions.status())
         if path == "/api/runs":
@@ -5323,6 +5351,16 @@ class Handler(BaseHTTPRequestHandler):
                 item = webqueue.add_captions(body, folder, label)
                 webqueue.start_next(_queue_starter)      # starts now if nothing else is using the GPU (and the queue isn't held)
                 return self.json({"ok": True, "item": item})
+            if path == "/api/captions/sequence/cancel":
+                try:
+                    return self.json(captions.cancel_sequence(b.get("id")))
+                except (ValueError, OSError) as exc:
+                    return self.json({"error": str(exc)}, 400)
+            if path == "/api/captions/sequence":
+                try:
+                    return self.json(_start_sequence_caption(b))
+                except (ValueError, RuntimeError, OSError) as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/captions/ai":
                 return self.json(_start_ai_captions(b))
             if path == "/api/studio/save_output":

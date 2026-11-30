@@ -249,7 +249,10 @@ def _event(ev):
         try:
             paths = autosave(ev.get("gen", 0))
             if job and on_job_end:
-                on_job_end(job, True, paths)
+                if ev.get("metrics"):
+                    on_job_end(job, True, paths, metrics=ev["metrics"])
+                else:
+                    on_job_end(job, True, paths)
         except Exception as e:                   # a full disk or a folder gone: said, the render still shows
             with _lock:
                 _S["out_said"] = {"error": f"Couldn't save the render: {e}"}

@@ -1,0 +1,154 @@
+/* Execute the shipped Sequence Studio controller, including real event handlers,
+ * against explicit browser and native-API doubles. No GPU or fake production path. */
+async function run(source) {
+  let checks=0;
+  const check=(ok,msg)=>{if(!ok)throw Error(msg);checks++;};
+  const eq=(a,b,msg)=>check(JSON.stringify(a)===JSON.stringify(b),msg+": "+JSON.stringify(a)+" != "+JSON.stringify(b));
+  const nodes=new Map(), storage=new Map(), calls=[], queued=[], results=new Map(), uploads=[];
+  const make=(tag,attrs={},...kids)=>{
+    const n={tag,attrs,children:[],handlers:{},style:{},dataset:{},value:"",checked:false,disabled:!!attrs.disabled,
+      hidden:!!attrs.hidden,textContent:attrs.text||"",classList:{toggle(){},contains(){return true;}},
+      append(...xs){this.children.push(...xs.flat(Infinity).filter(x=>x!=null));},
+      replaceChildren(...xs){this.children=[];this.append(...xs);},
+      replaceChild(n,old){const i=this.children.indexOf(old);if(i<0)throw Error("Missing child");this.children[i]=n;return old;},
+      insertBefore(n,before){const i=this.children.indexOf(n);if(i>=0)this.children.splice(i,1);const at=before===null?this.children.length:this.children.indexOf(before);if(at<0)throw Error("Missing insert target");this.children.splice(at,0,n);},
+      removeChild(n){const i=this.children.indexOf(n);if(i<0)throw Error("Missing removal target");this.children.splice(i,1);},
+      addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
+      removeEventListener(k,fn){this.handlers[k]=(this.handlers[k]||[]).filter(f=>f!==fn);},
+      setPointerCapture(){},getBoundingClientRect(){return {left:0,width:123};},
+      readyState:1,duration:22/24,currentTime:0,paused:false,pause(){this.paused=true;},
+      async fire(k,e={}){for(const fn of [...(this.handlers[k]||[])])await fn({...e,target:e.target||this});},
+      click(){return this.fire("click");}};
+    for(const [k,v] of Object.entries(attrs))if(k.startsWith("on"))n.addEventListener(k.slice(2),v);
+    n.append(...kids);return n;
+  };
+  const $=id=>{if(!nodes.has(id))nodes.set(id,make("div",{id}));return nodes.get(id);};
+  const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
+  const project=()=>JSON.parse(storage.get("fizgig_sequence_v1"));
+  const layout={clip:{offset:5,step:17,fps:24,max:124},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false};
+  let failPoll=false, serial=0, holdCaption=false, releaseCaption=null;
+  const cancelledCaptions=new Set();
+  const q=()=>({items:queued.map(j=>({...j})),paused:false,reason:"",waiting:"",left:queued.filter(j=>j.status==="waiting").length,job:""});
+  async function api(path,body) {
+    calls.push({path,body});
+    if(path==="/api/studio/layout?family=minimax")return {video:layout};
+    if(path==="/api/studio/status")return {state:"idle",status:"Models unloaded",log:[]};
+    if(path==="/api/studio/queue")return q();
+    if(path==="/api/captions/sequence") {
+      const id="caption"+(++serial);
+      const a=body.paths[0].split("/").pop();
+      let text;
+      if(body.instruction.includes('"capture_time"')){
+        const minute=Number(a.match(/anchor(\d)/)[1])*2;
+        text=JSON.stringify({caption:"Observed "+a,capture_time:"2024-02-29T10:"+String(minute).padStart(2,"0")+":00",timestamp_evidence:"2024/02/29 10:"+String(minute).padStart(2,"0")});
+      }else if(body.paths.length===1)text="Reference appearance";
+      else if(body.instruction.includes("First two images"))text="Motion "+a+" to "+body.paths[1].split("/").pop();
+      else text="Consistent scene";
+      results.set(id,text);if(holdCaption){holdCaption=false;await new Promise(resolve=>releaseCaption=resolve);}return {id};
+    }
+    if(path==="/api/captions/sequence/cancel"){cancelledCaptions.add(body.id);return {ok:true};}
+    if(path.startsWith("/api/captions/sequence?id=")){
+      if(cancelledCaptions.has(path.split("=")[1]))return {status:"stopped"};
+      if(failPoll){failPoll=false;throw Error("connection interrupted");}
+      return {status:"done",text:results.get(path.split("=")[1])};
+    }
+    if(path==="/api/studio/queue/add"){
+      const id="render"+(++serial);queued.push({id,status:"waiting",paths:[],error:""});return {id,queue:q()};
+    }
+    if(path==="/api/studio/queue/remove"){const i=queued.findIndex(x=>x.id===body.id);queued.splice(i,1);return q();}
+    throw Error("Unexpected API "+path);
+  }
+  async function uploadResumable(opts,file,progress){
+    check(opts.single===1,"Use existing single-file upload");
+    uploads.push({opts,file});progress(file.size);return {ok:true,data:{path:"/uploads/"+file.name}};
+  }
+  const win={};let nativeTab="";
+  const timer=(fn,ms)=>{if(ms===1000)Promise.resolve().then(fn);return 1;};
+  new Function("window","$","el","api","uploadResumable","tidyName","TOKEN","localStorage","confirm","setTimeout","clearTimeout","showTab",source)
+    (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{},tab=>nativeTab=tab);
+  const ui=win.FizgigSequenceStudio,C=ui.contract;
+  ui.wire();await ui.open();
+  check($("seqOverride").disabled&&$("seqCompose").disabled,"Pairwise ignores the window override");
+  const idle=async()=>{for(let i=0;i<500;i++){await Promise.resolve();if(!$("seqEditor").disabled)return;}throw Error("UI did not settle");};
+  const files=[0,1,2,3].map(i=>({name:"anchor"+i+".png",size:100}));
+  await $("seqAnchorDrop").fire("drop",{dataTransfer:{files},preventDefault(){}});await idle();
+  eq(project().anchors.map(x=>x.name),files.map(x=>x.name),"Dropped order preserved");
+  await $("seqAddRefs").fire("change",{target:{files:[{name:"reference.png",size:100}],value:"x"}});await idle();
+  eq(project().refs.length,1,"Reference separate");check(!("frame" in project().refs[0]),"No reference time position");
+  eq(uploads.length,5,"Every dropped image uploaded");
+  // Drag the second marker off the latent token boundary.
+  const marker=$("seqTimeline").children[1];
+  await marker.fire("pointerdown",{button:0,pointerId:1,preventDefault(){}});
+  await marker.fire("pointermove",{clientX:22});await marker.fire("pointerup");
+  eq(project().anchors[1].frame,22,"Real timeline pointer drag changes anchor");
+  // Caption all, then test network interruption and recovery with the same request ID.
+  await $("seqCaptionAll").click();await idle();
+  let p=project();eq(p.anchors.length,4,"Four captioned anchors");check(p.anchors.every(a=>a.caption&&a.time&&a.evidence),"Capture fields populated");
+  eq(p.refs[0].caption,"Reference appearance","Reference caption");check(!p.refs[0].time,"Reference is not timed");
+  const trans=calls.filter(x=>x.path==="/api/captions/sequence"&&x.body.instruction.includes("First two images"));
+  eq(trans.length,3,"Three independent VLM transition calls");
+  eq(trans[0].body.paths,["/uploads/anchor0.png","/uploads/anchor1.png","/uploads/reference.png"],"Ordered pair and appearance reference");
+  check(trans[0].body.instruction.includes("Consistent scene")&&trans[0].body.instruction.includes("Observed anchor0.png"),"Global and anchor context supplied");
+  check(Object.values(p.prompts).every(x=>x.startsWith("Motion ")), "Transition outputs persisted");
+  check(!$("seqUseTimes").disabled,"Timestamp suggestion available after all anchors return evidence");
+  await $("seqUseTimes").click();eq(project().anchors.map(a=>a.frame),[0,21,42,63],"Explicit relative capture spacing");
+  failPoll=true;await $("seqCaptionAnchors").click();await idle();
+  check(!!project().pending,"Network failure retains pending ID");
+  await $("seqRecover").click();await idle();check(!project().pending,"Same request recovered");
+  holdCaption=true;const batch=$("seqCaptionAnchors").click();for(let i=0;i<30&&!releaseCaption;i++)await Promise.resolve();
+  check(!!releaseCaption,"Caption POST is deliberately in flight");await $("seqCancel").click();releaseCaption();await batch;await idle();
+  check(cancelledCaptions.size===1&&!project().pending&&$("seqStatus").textContent==="Caption batch stopped.","Cancel during POST cancels returned ID and ends batch");
+  // Test planner and the real Queue inference button.
+  p=project();const pp=C.pairs(p);
+  eq(C.plan(p,layout).map(j=>j.frames),[22,22,22],"Pairwise native lengths");
+  await $("seqRender").click();await idle();
+  let payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
+  eq(payloads.length,3,"Render button submits each pair");
+  eq(payloads[0].render.extra.keyframes,[{path:"/uploads/anchor0.png",frame_index:0},{path:"/uploads/anchor1.png",frame_index:21}],"Actual pair payload");
+  check(payloads[0].render.state.prompt.includes("Motion anchor0.png to anchor1.png"),"Pair-specific motion prompt forwarded");
+  $("seqMode").value="window";await $("seqMode").fire("change");await $("seqRender").click();await idle();
+  payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
+  eq(payloads.at(-1).render.extra.keyframes.map(x=>x.frame_index),[0,21,42,63],"Actual four-anchor window payload");
+  $("seqMode").value="continuation";await $("seqMode").fire("change");await $("seqCompose").click();
+  check(project().override.includes("0.875s:"),"Continuation override uses native timed-prompt syntax");
+  await $("seqRender").click();await idle();
+  payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
+  check(payloads.at(-1).render.extra.video.pieces&&payloads.at(-1).render.state.prompt.includes("0.875s:"),"Continuation payload");
+  $("seqMode").value="window";await $("seqMode").fire("change");
+  check(project().overrideAuto&&project().override.includes("From 0.000s to 0.875s:"),"Linked preview changes grammar when strategy switches");
+  $("seqGlobal").value="Updated continuity";await $("seqGlobal").fire("input");
+  check(project().override.includes("Updated continuity"),"Linked preview updates with prompt edits");
+  p=project();const automatic=C.plan({...p,mode:"continuation",override:"STALE VALUE"},layout)[0];
+  check(automatic.render.state.prompt.startsWith("0s: Updated continuity")&&!automatic.render.state.prompt.includes("STALE VALUE"),"Planner recompiles linked prompts, not stale stored text");
+  const injected={...p,mode:"continuation",global:"Scene\n8s: embedded caption text"};
+  check(C.compiledPrompt(injected,layout.clip).split("\n").length===3,"VLM line breaks cannot inject continuation directives");
+  $("seqOverride").value="A motion.";await $("seqOverride").fire("input");
+  check(!project().overrideAuto&&project().override==="A motion.","Editing linked preview makes explicit manual override");
+  p=project();const r=C.plan({...p,mode:"window",checkpoint:"REF"},layout)[0];
+  check(r.render.state.prompt==="A motion.","Manual override is honored exactly");
+  eq(r.render.extra.keyframes.at(-1),{slot:"ref1",path:"/uploads/reference.png"},"Reference role is not a frame index");
+  check(C.parse('{"caption":"x","capture_time":"2024-02-30T10:00:00","timestamp_evidence":"clock"}').time==="","Reject impossible date");
+  check(C.parse('{"caption":"x","capture_time":"2024-02-29T10:00:00"}').time==="","Reject missing evidence");
+  const invalid={...p,anchors:p.anchors.map((a,i)=>i===1?{...a,time:""}:a)};check(C.suggest(invalid)===null,"Missing keystone timestamp disables suggestion");
+  C.reorder(p,0,1);eq(p.anchors[0].name,"anchor1.png","Reorder preserves timeline slots");
+  eq(p.anchors[0].frame,0,"Reordered anchor occupies prior slot");
+  queued[0].status="done";queued[0].paths=["/out/clip.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  eq(project().jobs[0].status,"done","Queue status reconciled");
+  function walk(n){return [n,...n.children.filter(c=>c&&typeof c==="object"&&c.children).flatMap(walk)];}
+  check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("clip.mp4")),"Saved clip preview uses native output endpoint");
+  eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
+  check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
+  const video=walk($("seqJobs")).find(n=>n.tag==="video");
+  const inspect=walk($("seqJobs")).find(n=>n.attrs["aria-label"]==="Inspect guide 2 at frame 21");
+  check(!!inspect,"Source guide inspection is rendered for completed result");
+  await inspect.click();check(video.paused&&Math.abs(video.currentTime-21.5/24)<1e-8,"Guide control pauses and seeks inside the intended frame");
+  queued[1].status="rendering";await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  check(walk($("seqJobs")).includes(video),"Other job status must not replace an existing video node");
+  await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");
+  return checks;
+}
+
+const fs=require("node:fs");
+run(fs.readFileSync("src/fizgig/web/static/fork/sequence-studio.js","utf8")).then(
+  n=>console.log("Sequence Studio behavioral assertions passed: "+n),
+  err=>{console.error(err);process.exitCode=1;});

@@ -410,7 +410,7 @@ def _strip_caption_preamble(text: str) -> str:
 def generate_caption(conditioner: "Qwen3VLConditioner", image_path, *,
                      max_new_tokens: int = 120, megapixels: float = 1.0,
                      detailed: bool = False, seed: int = None,
-                     instruction: str = None) -> str:
+                     instruction: str = None, preserve_raw: bool = False) -> str:
     """Caption an image with the SAME Qwen3-VL the trainer conditions on (its LM head is
     legitimately tied to the embeddings — unlike Klein's stripped Qwen3-8B — so generation is
     real). Used by auto-recaption to rewrite a stuck image's caption from what's actually in it,
@@ -458,7 +458,8 @@ def generate_caption(conditioner: "Qwen3VLConditioner", image_path, *,
         if cuda_states is not None:
             torch.cuda.set_rng_state_all(cuda_states)
     text = proc.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
-    return _strip_caption_preamble(" ".join(text.split()).strip())
+    # Structured output (e.g. timestamp evidence) must not be rewritten into prose.
+    return text.strip() if preserve_raw else _strip_caption_preamble(" ".join(text.split()).strip())
 
 
 class Qwen3VLConditioner(torch.nn.Module):
