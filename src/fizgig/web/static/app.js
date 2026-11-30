@@ -6045,6 +6045,7 @@ async function maskInfo() {
   if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== folder || S.me.wantList)) {
     S.me.wantList = false; meOpen();
   }
+  if (S.prep.maskFolder !== folder) await Promise.resolve(S.prep.recipeSave).catch(() => {});
   const r = await api("/api/masks/info?folder=" + encodeURIComponent(folder)).catch(() => null);
   if (!r || folder !== S.imageFolder) return;
   S.prep.maskOpts = r;
@@ -6251,9 +6252,10 @@ async function maskRun() {
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
-    const recipe = maskRecipeSnapshot();
+    const folder = S.imageFolder, recipe = maskRecipeSnapshot(), overwrite = $("maskReplace").checked;
     await Promise.resolve(S.prep.recipeSave);
-    await api("/api/masks/make", {folder: S.imageFolder, recipe, overwrite: $("maskReplace").checked});
+    if (folder !== S.imageFolder) throw new Error("Dataset changed before making masks.");
+    await api("/api/masks/make", {folder, recipe, overwrite});
     S.prep.masking = true; maskOutput("");
     $("maskLog").textContent = ""; $("maskLog").style.display = "";
     $("prepLog").textContent = ""; S.prep.logSize = 0;
