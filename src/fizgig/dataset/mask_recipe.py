@@ -11,7 +11,7 @@ import numpy as np
 FILENAME = "fizgig_masks.json"
 VERSION = 1
 MAX_ROWS = 64
-DEFAULT = {"version": VERSION, "method": "sam3.1", "subject_only": False,
+DEFAULT = {"version": VERSION, "method": "sam3.1", "person_kind": "person", "subject_only": False,
            "include": [{"prompt": "person", "strength": 1.0}], "exclude": [], "redact": [],
            "redaction": {"color": "#000000", "padding": 4, "exclude_loss": True}}
 
@@ -69,7 +69,12 @@ def normalize(value):
     method = value.get("method", "sam3.1")
     if method not in ("sam3.1", "person"):
         raise ValueError("Unknown mask method")
-    return {"version": VERSION, "method": method, "subject_only": bool(value.get("subject_only")),
+    person_kind = str(value.get("person_kind", "person"))
+    from fizgig.dataset.automask import KINDS
+    if person_kind not in KINDS:
+        raise ValueError("Unknown person finder mask")
+    return {"version": VERSION, "method": method, "person_kind": person_kind,
+            "subject_only": bool(value.get("subject_only")),
             "include": normalize_rows(value.get("include", []), "include"),
             "exclude": normalize_rows(value.get("exclude", []), "exclude"),
             "redact": normalize_rows(value.get("redact", []), "redact"),
