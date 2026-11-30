@@ -1484,7 +1484,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             w = mask_weight(m.to(device).float(), mask_floor)
         if f is not None:                    # the face: x face_weight over its oval (0 = not at all), on top of the mask
             f = 1.0 + (float(face_weight) - 1.0) * f.to(device).float()
-            w = f if w is None else w * f
+            w = f if w is None else (w.clamp_min(0) * f).masked_fill(w.isneginf(), -float("inf"))
         return w
     if slider_pairs:
         shared = _pair_slider_caption(user_config)
