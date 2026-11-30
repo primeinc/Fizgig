@@ -22,6 +22,8 @@ def test_order_and_path_validation(tmp_path):
     outside = pic(tmp_path / "outside.png", 0)
     body = {"paths": [b, a], "instruction": "Compare the two images."}
     assert caption_inputs(body, root) == ([b, a], body["instruction"], 384)
+    with pytest.raises(ValueError):
+        caption_inputs([], root)
     for bad in [[a, outside], [], [a] * 9, [str(root / "missing.png")]]:
         with pytest.raises(ValueError):
             caption_inputs({**body, "paths": bad}, root)
@@ -66,6 +68,21 @@ def test_sequence_worker_is_ordered_and_does_not_write_training_sidecars(tmp_pat
     assert len(seen) == 1
 
 
+def test_sequence_preserves_structured_model_output(tmp_path):
+    a = pic(tmp_path / "a.png", 5)
+    raw = '{\n  "caption": "A  clock",\n  "capture_time": null\n}'
+    class Fake:
+        def caption(self, images, request):
+            return CaptionResult(text=raw)
+    ident = "c" * 32
+    dest = result_path(tmp_path, ident)
+    state = SimpleNamespace(desc=get("qwen3vl"), captioner=Fake())
+    job = {"sequence": {"id": ident, "paths": [a], "result_path": str(dest)},
+           "instruction": "Describe visible content."}
+    assert batch_caption._run_job(state, job) is False
+    assert read_result(tmp_path, ident)["text"] == raw
+
+
 def test_result_atomic_and_missing(tmp_path):
     ident = "b" * 32
     assert read_result(tmp_path, ident) is None
@@ -82,6 +99,7 @@ def test_native_worker_encodes_explicit_guides_and_legacy_slots(tmp_path, monkey
 
     class Engine:
         supports_keyframes = True
+        supports_indexed_keyframes = True
         keyframe_slots = ("first", "last")
 
         def encode_keyframe(self, image, width, height):

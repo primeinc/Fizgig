@@ -230,7 +230,6 @@ def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
 def _run_sequence_job(state: CaptionState, job: dict) -> bool:
     """One ordered multi-image request, returned separately from dataset captions."""
     from fizgig.sequence import write_result
-    from fizgig import captioners
 
     seq = job["sequence"]
     result = {"id": seq["id"], "status": "failed"}
@@ -248,7 +247,9 @@ def _run_sequence_job(state: CaptionState, job: dict) -> bool:
                 raise ValueError("This captioner cannot analyze that many images.")
             print("PROGRESS: 1 1", flush=True)
             images = [picture(p) for p in paths]
-            text = captioners.finish(state.captioner.caption(images, request))
+            # Qwen is a sentence captioner. Preserve structured JSON/evidence exactly,
+            # rather than applying dataset-caption whitespace normalization.
+            text = str(state.captioner.caption(images, request).text or "").strip()
             if not text:
                 raise ValueError("The captioner returned no text.")
             stopped = bool(stop and os.path.exists(stop))

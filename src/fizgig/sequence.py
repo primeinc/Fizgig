@@ -14,6 +14,8 @@ MAX_CAPTION_IMAGES = 8
 
 def caption_inputs(body, upload_root):
     """Validate the ordered set of images supplied to the existing caption worker."""
+    if not isinstance(body, dict):
+        raise ValueError("Sequence caption request must be a JSON object.")
     paths = body.get("paths")
     if not isinstance(paths, list) or not 1 <= len(paths) <= MAX_CAPTION_IMAGES:
         raise ValueError("Choose between one and eight images for a caption request.")
@@ -72,9 +74,11 @@ def indexed_guides(spec, frames, ref_mode):
     """
     if type(frames) is not int or frames < 1:
         raise ValueError("Invalid clip length.")
+    if not isinstance(spec, list) or not spec:
+        raise ValueError("Sequence guides must be a nonempty list.")
     seen, refs, entries = set(), set(), []
     for k in spec:
-        if not isinstance(k, dict) or not isinstance(k.get("path"), str) or not os.path.isfile(k["path"]):
+        if not isinstance(k, dict) or not isinstance(k.get("path"), str) or not os.path.isfile(k["path"]) or Path(k["path"]).suffix.lower() not in IMAGE_SUFFIXES:
             raise ValueError("A sequence guide image is missing; upload it again.")
         if "frame_index" in k:
             idx = k["frame_index"]

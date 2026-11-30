@@ -273,7 +273,7 @@ def _cond(eng, c, width, height, frames):
     indexed = any(isinstance(k, dict) and "frame_index" in k for k in raw)
     if indexed:
         from fizgig.sequence import indexed_guides
-        if not getattr(eng, "supports_keyframes", False) or "last" not in getattr(eng, "keyframe_slots", ()):
+        if not getattr(eng, "supports_indexed_keyframes", False):
             raise ValueError("This model does not expose multi-anchor image guides.")
         entries = indexed_guides(raw, int(frames), ref)
     else:

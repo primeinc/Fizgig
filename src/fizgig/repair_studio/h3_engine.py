@@ -1643,6 +1643,7 @@ class H3RepairEngine(ClipContract):
     # the shared video contract (families/video_workbench.py ClipContract); these are H3's hooks.
     default_clip_frames = H3_PREVIEW_FRAMES
     supports_keyframes = supports_base_modes = supports_banks = True
+    supports_indexed_keyframes = True  # model.py accepts arbitrary pixel-frame guide indices
     supports_show_early = True
 
     def render_clip(self, state, *, frames=None, regime="confirm", with_audio=True, cache=None, no_lora=False,

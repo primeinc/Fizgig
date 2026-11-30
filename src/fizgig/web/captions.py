@@ -484,6 +484,8 @@ def _reader(proc):
         if not line:
             continue
         with _lock:
+            if _st["proc"] is not proc:
+                continue  # a cancelled/replaced worker must not change the next job
             if line == "READY":
                 _st["ready"].set()
                 if _st["state"] == "loading":
@@ -673,7 +675,14 @@ def cancel_sequence(request_id):
     with _lock:
         if _st.get("sequence_id") != request_id or _st["state"] not in ("loading", "running"):
             return {"ok": False, "reason": "Request is no longer active."}
-    return {"ok": stop()}
+    stopped = stop()
+    with _lock:
+        active = _st.get("sequence_id") == request_id and _st["state"] in ("loading", "running")
+    if stopped and not active:
+        from fizgig.sequence import read_result, write_result
+        if read_result(JOB_DIR, request_id) is None:
+            write_result(result_path(JOB_DIR, request_id), {"id": request_id, "status": "stopped"})
+    return {"ok": stopped}
 
 
 @_serialized_submit
