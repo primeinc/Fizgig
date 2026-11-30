@@ -5887,7 +5887,7 @@ const prepSettings = () => ({
   min_face: $("prepMinFace").value === "" ? "400" : $("prepMinFace").value,
   replace: (document.querySelector('input[name="prepReplace"]:checked') || {}).value === "1",
   crops_only: $("prepCropsOnly").checked});
-const savePrepSoon = debounce(() => { S.prepSaved = prepSettings(); api("/api/state", {prep: S.prepSaved}).catch(() => {}); }, 600);
+const savePrepSoon = debounce(() => { S.prepSaved = {...(S.prepSaved || {}), ...prepSettings()}; api("/api/state", {prep: S.prepSaved}).catch(() => {}); }, 600);
 
 async function loadPrep() {
   if (!S.prep.opts) {
@@ -6415,8 +6415,8 @@ async function meSamClick(p, takeAway) {
     mePush();
     const c = m.mask.getContext("2d");
     c.globalCompositeOperation = takeAway ? "destination-out" : "source-over";
-    c.drawImage(found, 0, 0);
-    c.globalCompositeOperation = "source-over";
+    c.globalAlpha = Number($("meStrength").value) / 100;
+    try { c.drawImage(found, 0, 0); } finally { c.globalAlpha = 1; c.globalCompositeOperation = "source-over"; }
     m.dirty = true; m.samLoaded = true; meStateLine();
     $("meState").textContent = takeAway ? "Taken away." : "Added.";
   } catch (e) { $("meState").textContent = e.message; }
