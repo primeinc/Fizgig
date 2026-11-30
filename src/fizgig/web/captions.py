@@ -666,6 +666,17 @@ def sequence_status(request_id):
 
 
 @_serialized_submit
+def cancel_sequence(request_id):
+    """Cancel only the matching sequence request, not another caption job."""
+    from fizgig.sequence import result_path
+    result_path(JOB_DIR, request_id)
+    with _lock:
+        if _st.get("sequence_id") != request_id or _st["state"] not in ("loading", "running"):
+            return {"ok": False, "reason": "Request is no longer active."}
+    return {"ok": stop()}
+
+
+@_serialized_submit
 def translate(prefs, folder, skip_existing, ext=".txt"):
     """Add a Chinese translation to every caption (fizgig.scripts.translate_captions, its own process)."""
     if _busy():

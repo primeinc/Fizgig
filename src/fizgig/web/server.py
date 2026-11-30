@@ -5350,6 +5350,11 @@ class Handler(BaseHTTPRequestHandler):
                 item = webqueue.add_captions(body, folder, label)
                 webqueue.start_next(_queue_starter)      # starts now if nothing else is using the GPU (and the queue isn't held)
                 return self.json({"ok": True, "item": item})
+            if path == "/api/captions/sequence/cancel":
+                try:
+                    return self.json(captions.cancel_sequence(b.get("id")))
+                except (ValueError, OSError) as exc:
+                    return self.json({"error": str(exc)}, 400)
             if path == "/api/captions/sequence":
                 try:
                     return self.json(_start_sequence_caption(b))
