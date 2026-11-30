@@ -287,6 +287,16 @@ def run(root):
                 assert [a["name"] for a in before["anchors"]] == [photo.name for photo in many]
                 assert [a["frame"] for a in before["anchors"]] == list(range(0, 20 * 21, 21))
                 expect(page.locator("#seqUseTimes")).to_be_disabled()
+                # Pending generation jobs must not compete for the GPU with the
+                # caption worker. Exercise the real queue interlock, then pause
+                # the native queue via the user-facing control.
+                page.locator("#seqCaptionAll").click()
+                expect(page.locator("#seqStatus")).to_contain_text("Wait for Studio renders to finish, or pause its queue.")
+                assert len(calls) == first_call
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                page.locator("#seqPause").click()
+                expect(page.locator("#seqQueueStatus")).to_contain_text("Paused:")
+                assert studio_queue.status()["paused"]
                 page.locator("#seqCaptionAll").click()
                 expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=45000)
                 large_project = project()
