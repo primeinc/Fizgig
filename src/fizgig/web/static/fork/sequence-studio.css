@@ -21,3 +21,10 @@
 #tab-sequence .seq-guide{display:flex;flex-direction:column;align-items:center;gap:4px;max-width:160px}
 #tab-sequence .seq-card .seq-guide img{width:90px;height:65px;object-fit:contain}
 #tab-sequence .seq-guide span{font-size:.8em;white-space:normal;text-align:center}
+
+/* The shared button rules have fixed heights and an explicit display value. */
+#tab-sequence [hidden]{display:none!important}
+#tab-sequence .seq-guide{height:auto;min-height:0;padding:6px 9px;flex:0 0 auto}
+#tab-sequence .seq-card > .btn-sm{align-self:flex-start}
+#tab-sequence .seq-guide-strip .seq-actions{align-items:flex-start}
+.tab-item[data-tab="sequence"]{--icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='5' width='20' height='14' rx='2'/%3E%3Cpath d='M8 5v14M16 5v14M2 10h6M16 10h6M2 14h6M16 14h6'/%3E%3C/svg%3E")}

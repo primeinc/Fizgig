@@ -109,6 +109,8 @@ def run(root):
                 tab.evaluate("(e) => { e.closest('details').open = true; }")
                 tab.click()
                 expect(page.locator("#tab-sequence")).to_be_visible()
+                expect(page.locator("#seqCancel")).to_be_hidden()
+                expect(page.locator("#seqOverride")).to_be_disabled()
                 expect(page.locator("#seqSettings select").first).to_be_visible(timeout=30000)
                 page.locator("#seqAddAnchors").set_input_files([str(p) for p in files])
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(4, timeout=30000)
@@ -175,8 +177,12 @@ def run(root):
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(4)
                 expect(page.locator("#seqEditor")).to_be_enabled()
-                page.locator("#seqMode").select_option("continuation")
+                page.locator("#seqMode").select_option("window")
                 page.locator("#seqCompose").click()
+                assert "From 0.000s to 0.917s:" in page.locator("#seqOverride").input_value()
+                page.locator("#seqMode").select_option("continuation")
+                assert "0.917s:" in page.locator("#seqOverride").input_value()
+                assert "From 0.000s" not in page.locator("#seqOverride").input_value()
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
                 expect(page.locator("#seqEditor")).to_be_enabled()
@@ -208,7 +214,12 @@ def run(root):
                 expect(player).to_have_count(1, timeout=15000)
                 page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)
                 assert abs(player.evaluate("(v) => v.duration") - n/24) < .05
-                page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
+                guide = page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}")
+                guide.scroll_into_view_if_needed()
+                assert guide.evaluate("""b => {const box=b.getBoundingClientRect();
+                    return Array.from(b.children).every(child=>{const r=child.getBoundingClientRect();
+                    return r.top>=box.top && r.bottom<=box.bottom && r.left>=box.left && r.right<=box.right;});}"""), "Guide controls must contain their thumbnails and labels"
+                guide.click()
                 page.wait_for_function(
                     """([time]) => { const v=document.querySelector('#seqJobs video');
                     if (!v || v.seeking || v.readyState < 2 || Math.abs(v.currentTime-time) > .025) return false;
@@ -234,6 +245,8 @@ def run(root):
                     page.locator("#seqTimeline").scroll_into_view_if_needed()
                     page.screenshot(path=str(target / "sequence-editor-fixture.png"))
                     player.scroll_into_view_if_needed()
+                    page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
+                    page.wait_for_function("document.querySelector(\u0027#seqJobs video\u0027).readyState >= 2 && !document.querySelector(\u0027#seqJobs video\u0027).seeking")
                     page.screenshot(path=str(target / "sequence-result-fixture.png"))
                 browser.close()
         finally:

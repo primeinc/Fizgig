@@ -26,7 +26,8 @@ async function run(source) {
   const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
   const project=()=>JSON.parse(storage.get("fizgig_sequence_v1"));
   const layout={clip:{offset:5,step:17,fps:24,max:124},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false};
-  let failPoll=false, serial=0;
+  let failPoll=false, serial=0, holdCaption=false, releaseCaption=null;
+  const cancelledCaptions=new Set();
   const q=()=>({items:queued.map(j=>({...j})),paused:false,reason:"",waiting:"",left:queued.filter(j=>j.status==="waiting").length,job:""});
   async function api(path,body) {
     calls.push({path,body});
@@ -43,9 +44,11 @@ async function run(source) {
       }else if(body.paths.length===1)text="Reference appearance";
       else if(body.instruction.includes("First two images"))text="Motion "+a+" to "+body.paths[1].split("/").pop();
       else text="Consistent scene";
-      results.set(id,text);return {id};
+      results.set(id,text);if(holdCaption){holdCaption=false;await new Promise(resolve=>releaseCaption=resolve);}return {id};
     }
+    if(path==="/api/captions/sequence/cancel"){cancelledCaptions.add(body.id);return {ok:true};}
     if(path.startsWith("/api/captions/sequence?id=")){
+      if(cancelledCaptions.has(path.split("=")[1]))return {status:"stopped"};
       if(failPoll){failPoll=false;throw Error("connection interrupted");}
       return {status:"done",text:results.get(path.split("=")[1])};
     }
@@ -65,6 +68,7 @@ async function run(source) {
     (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{},tab=>nativeTab=tab);
   const ui=win.FizgigSequenceStudio,C=ui.contract;
   ui.wire();await ui.open();
+  check($("seqOverride").disabled&&$("seqCompose").disabled,"Pairwise ignores the window override");
   const idle=async()=>{for(let i=0;i<500;i++){await Promise.resolve();if(!$("seqEditor").disabled)return;}throw Error("UI did not settle");};
   const files=[0,1,2,3].map(i=>({name:"anchor"+i+".png",size:100}));
   await $("seqAnchorDrop").fire("drop",{dataTransfer:{files},preventDefault(){}});await idle();
@@ -91,6 +95,9 @@ async function run(source) {
   failPoll=true;await $("seqCaptionAnchors").click();await idle();
   check(!!project().pending,"Network failure retains pending ID");
   await $("seqRecover").click();await idle();check(!project().pending,"Same request recovered");
+  holdCaption=true;const batch=$("seqCaptionAnchors").click();for(let i=0;i<30&&!releaseCaption;i++)await Promise.resolve();
+  check(!!releaseCaption,"Caption POST is deliberately in flight");await $("seqCancel").click();releaseCaption();await batch;await idle();
+  check(cancelledCaptions.size===1&&!project().pending&&$("seqStatus").textContent==="Caption batch stopped.","Cancel during POST cancels returned ID and ends batch");
   // Test planner and the real Queue inference button.
   p=project();const pp=C.pairs(p);
   eq(C.plan(p,layout).map(j=>j.frames),[22,22,22],"Pairwise native lengths");
@@ -107,7 +114,18 @@ async function run(source) {
   await $("seqRender").click();await idle();
   payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   check(payloads.at(-1).render.extra.video.pieces&&payloads.at(-1).render.state.prompt.includes("0.875s:"),"Continuation payload");
-  p=project();const r=C.plan({...p,mode:"window",checkpoint:"REF",override:"A motion."},layout)[0];
+  $("seqMode").value="window";await $("seqMode").fire("change");
+  check(project().overrideAuto&&project().override.includes("From 0.000s to 0.875s:"),"Linked preview changes grammar when strategy switches");
+  $("seqGlobal").value="Updated continuity";await $("seqGlobal").fire("input");
+  check(project().override.includes("Updated continuity"),"Linked preview updates with prompt edits");
+  p=project();const automatic=C.plan({...p,mode:"continuation",override:"STALE VALUE"},layout)[0];
+  check(automatic.render.state.prompt.startsWith("0s: Updated continuity")&&!automatic.render.state.prompt.includes("STALE VALUE"),"Planner recompiles linked prompts, not stale stored text");
+  const injected={...p,mode:"continuation",global:"Scene\n8s: embedded caption text"};
+  check(C.compiledPrompt(injected,layout.clip).split("\n").length===3,"VLM line breaks cannot inject continuation directives");
+  $("seqOverride").value="A motion.";await $("seqOverride").fire("input");
+  check(!project().overrideAuto&&project().override==="A motion.","Editing linked preview makes explicit manual override");
+  p=project();const r=C.plan({...p,mode:"window",checkpoint:"REF"},layout)[0];
+  check(r.render.state.prompt==="A motion.","Manual override is honored exactly");
   eq(r.render.extra.keyframes.at(-1),{slot:"ref1",path:"/uploads/reference.png"},"Reference role is not a frame index");
   check(C.parse('{"caption":"x","capture_time":"2024-02-30T10:00:00","timestamp_evidence":"clock"}').time==="","Reject impossible date");
   check(C.parse('{"caption":"x","capture_time":"2024-02-29T10:00:00"}').time==="","Reject missing evidence");

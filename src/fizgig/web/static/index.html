@@ -1352,9 +1352,9 @@
             </div></div>
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
               <label class="seq-field"><span>Render strategy</span><select id="seqMode"><option value="pairwise">Pairwise FL2VA clips</option><option value="window">One multi-anchor window</option><option value="continuation">Multi-anchor continuation</option></select></label>
-              <p id="seqModeHelp" class="seq-note"></p><div id="seqSettings" class="seq-settings"></div>
-              <label class="seq-field"><span>Optional window prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions."></textarea></label>
-              <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Compile current strategy prompt into override</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
+              <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
+              <label class="seq-field"><span>Optional window / continuation prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions." aria-describedby="seqOverrideNote"></textarea></label><p id="seqOverrideNote" class="seq-note"></p>
+              <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
             </div></div>
           </fieldset>
           <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div></div>
