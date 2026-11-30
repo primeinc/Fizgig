@@ -16,6 +16,7 @@ async function run(source) {
       addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
       removeEventListener(k,fn){this.handlers[k]=(this.handlers[k]||[]).filter(f=>f!==fn);},
       setPointerCapture(){},getBoundingClientRect(){return {left:0,width:123};},
+      readyState:1,duration:22/24,currentTime:0,paused:false,pause(){this.paused=true;},
       async fire(k,e={}){for(const fn of [...(this.handlers[k]||[])])await fn({...e,target:e.target||this});},
       click(){return this.fire("click");}};
     for(const [k,v] of Object.entries(attrs))if(k.startsWith("on"))n.addEventListener(k.slice(2),v);
@@ -120,6 +121,9 @@ async function run(source) {
   eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
   check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
   const video=walk($("seqJobs")).find(n=>n.tag==="video");
+  const inspect=walk($("seqJobs")).find(n=>n.attrs["aria-label"]==="Inspect guide 2 at frame 21");
+  check(!!inspect,"Source guide inspection is rendered for completed result");
+  await inspect.click();check(video.paused&&Math.abs(video.currentTime-21.5/24)<1e-8,"Guide control pauses and seeks inside the intended frame");
   queued[1].status="rendering";await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
   check(walk($("seqJobs")).includes(video),"Other job status must not replace an existing video node");
   await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");

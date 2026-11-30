@@ -9,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
 import threading
@@ -28,6 +27,7 @@ def run(root):
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     from fizgig.web import server, captions, studio_queue
+    from fizgig.scripts.studio_worker import _write_clip
     from fizgig.sequence import result_path, write_result
 
     uploads = root / "uploads"
@@ -196,23 +196,45 @@ def run(root):
                 # Publish a deliberately synthetic CPU fixture through the real output endpoint.
                 # It exercises the player, not the model.
                 fixture = outputs / "browser-fixture.mp4"
-                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                                "color=c=blue:s=80x96:r=24", "-t", "0.5", "-pix_fmt",
-                                "yuv420p", "-c:v", "libx264", str(fixture)], check=True)
+                n = items[0]["render"]["extra"]["video"]["frames"]
+                generated = []
+                for i in range(n):
+                    red = round(255 * i / (n - 1))
+                    generated.append(Image.new("RGB", (80, 96), (red, 0, 255-red)))
+                assert _write_clip({"frames": generated, "middle": generated[n//2]},
+                                   str(outputs / "browser-fixture.png"), str(fixture), 24, 32000) == str(fixture)
                 studio_queue.job_ended(items[0]["id"], True, [str(fixture)])
                 player = page.locator("#seqJobs video")
                 expect(player).to_have_count(1, timeout=15000)
                 page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)
-                assert player.evaluate("(v) => v.duration") > 0
+                assert abs(player.evaluate("(v) => v.duration") - n/24) < .05
+                page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
+                page.wait_for_function(
+                    """([time]) => { const v=document.querySelector('#seqJobs video');
+                    if (!v || v.seeking || v.readyState < 2 || Math.abs(v.currentTime-time) > .025) return false;
+                    const c=document.createElement('canvas'); c.width=1;c.height=1;
+                    const ctx=c.getContext('2d');ctx.drawImage(v,0,0,1,1);
+                    const [r,g,b]=ctx.getImageData(0,0,1,1).data;
+                    return v.paused && r>200 && b<60; }""",
+                    arg=[(n-.5)/24], timeout=15000)
                 # Real reload restores project and queue results without recaptioning or requeueing.
                 page.reload(wait_until="domcontentloaded")
                 page.wait_for_selector("#bootCover.done", state="attached", timeout=90000)
+                tab.evaluate("(e) => { e.closest('details').open = true; }")
                 tab.click()
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(4)
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
                 expect(page.locator("#seqJobs video")).to_have_count(1)
                 assert len(calls) == 9 and len(studio_queue.status()["items"]) == 5
                 assert not errors, errors
+                artifact_dir = os.environ.get("FIZGIG_SEQUENCE_ARTIFACT_DIR")
+                if artifact_dir:
+                    target = Path(artifact_dir)
+                    target.mkdir(parents=True, exist_ok=True)
+                    page.locator("#seqTimeline").scroll_into_view_if_needed()
+                    page.screenshot(path=str(target / "sequence-editor-fixture.png"))
+                    player.scroll_into_view_if_needed()
+                    page.screenshot(path=str(target / "sequence-result-fixture.png"))
                 browser.close()
         finally:
             httpd.shutdown()
@@ -220,7 +242,7 @@ def run(root):
             thread.join(5)
     assert all(p.read_bytes() == data for p, data in originals.items())
     print("Real Chromium passed: native upload, drag, caption HTTP, timestamp opt-in, "
-          "three strategies, persisted queue, video playback and reload; GPU not run.")
+          "three strategies, persisted queue, native MP4 playback, guide seeking and reload; GPU not run.")
 
 
 if __name__ == "__main__":

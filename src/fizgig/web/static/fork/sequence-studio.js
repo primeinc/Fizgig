@@ -77,7 +77,7 @@
       if(!prompt.trim())throw Error("Enter a prompt for "+label);
       const piece=pieces?p.piece:0;if(pieces&&(!Number.isInteger(piece)||piece<56||ceil(piece,g)!==piece||n<=piece))throw Error("Continuation needs a grid-aligned piece of at least 56 frames and a longer window.");
       const seed=p.seed||1+Math.floor(Math.random()*2147483646);
-      return {label,frames:n,requested,indices,seed,load:{family:"minimax",primary:p.lora.trim(),donor:"",fast:true,turbo:p.turbo>0,
+      return {label,frames:n,requested,indices,seed,fps:g.fps,guides:aa.map((a,i)=>({name:a.name,path:a.path,frame_index:indices[i]})),load:{family:"minimax",primary:p.lora.trim(),donor:"",fast:true,turbo:p.turbo>0,
         negative:"",h3_model:p.checkpoint,base:p.base,frankenstein:false,canvas:[p.width,p.height,pieces?piece:n,aa.length+(pieces?12:0),refs.length]},
         render:{state:{blocks:{},seed,prompt,preview_width:p.width,preview_height:p.height,primary_scale:p.scale,donor_scale:1},
           extra:{keyframes:aa.map((a,i)=>({path:a.path,frame_index:indices[i]})).concat(refs),ref_mode:refMode,panes:"tweaked",
@@ -208,6 +208,21 @@
       }say(jobs.length+" real Studio job(s) queued.");
     }catch(e){say(e.message,true);}finally{lock(false);draw();poll();}
   }
+  // A native clip is constant-rate. Seek into the guide's frame rather than
+  // to its exact boundary, where timestamp rounding can display the previous frame.
+  function inspectGuide(video,index,fps){
+    const seek=()=>{video.pause();video.currentTime=Math.min((index+.5)/fps,Math.max(0,video.duration-.001));};
+    if(video.readyState>=1)seek();else video.addEventListener("loadedmetadata",seek,{once:true});
+  }
+  function guideStrip(j,video){
+    const request=j.request||{}, fps=Number.isFinite(request.fps)&&request.fps>0?request.fps:g().fps;
+    const raw=request.guides||request.render?.extra?.keyframes||[];
+    const guides=Array.isArray(raw)?raw.filter(a=>a&&Number.isSafeInteger(a.frame_index)&&a.frame_index>=0&&a.frame_index<j.frames&&typeof a.path==="string"):[];
+    if(!guides.length)return null;
+    return el("div",{class:"seq-guide-strip"},el("span",{class:"seq-note",text:"Inspect source keystones at their intended output frames"}),el("div",{class:"seq-actions"},
+      ...guides.map((a,i)=>el("button",{type:"button",class:"btn btn-sm seq-guide",title:a.name||a.path,"aria-label":"Inspect guide "+(i+1)+" at frame "+a.frame_index,
+        onclick:()=>inspectGuide(video,a.frame_index,fps)},el("img",{src:thumb(a),alt:a.name||"Source keystone "+(i+1),loading:"lazy"}),el("span",{text:"Frame "+a.frame_index+" · "+(a.frame_index/fps).toFixed(3)+" s"})))));
+  }
   function drawJobs(){
     const box=$("seqJobs"),stamp=JSON.stringify(p.jobs);if(box.dataset.stamp===stamp)return;
     // Keep unchanged video elements mounted while another render changes status.
@@ -229,7 +244,7 @@
       }
       if(j.error)c.append(el("span",{class:"bad",text:j.error}));
       for(const path of j.paths){const href="/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
-        if(/\.mp4$/i.test(path))c.append(el("video",{controls:true,preload:"metadata",src:href}));c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
+        if(/\.mp4$/i.test(path)){const video=el("video",{controls:true,preload:"metadata",src:href});c.append(video);const strip=guideStrip(j,video);if(strip)c.append(strip);}c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
       if(j.status==="waiting")c.append(btn("Remove job",async()=>{try{await api("/api/studio/queue/remove",{id:j.id});j.status="removed";save();poll();}catch(e){say(e.message,true);}}));
       c.append(el("details",{},el("summary",{text:"Exact render request"}),el("pre",{text:JSON.stringify(j.request,null,2)})));
       c.dataset.jobId=j.id;c.dataset.stamp=sig;
