@@ -41,9 +41,9 @@ def weighted_loss(se, *weights):
     ws = [w for w in weights if w is not None]
     if not ws:
         return se.mean()
-    w = ws[0].to(se.device, se.dtype)
+    w = ws[0].to(se.device, se.dtype).clamp_min(0)
     for x in ws[1:]:
-        w = w * x.to(se.device, se.dtype)
+        w = w * x.to(se.device, se.dtype).clamp_min(0)
     if w.dim() > 1:
         w = w / w.mean(dim=tuple(range(1, w.dim())), keepdim=True).clamp_min(1e-8)
     else:
@@ -56,9 +56,9 @@ def picture_losses(se, *weights):
     weighted_loss over the batch (each picture's weights scaled to mean 1 on its own)."""
     ws = [w for w in weights if w is not None]
     if ws:
-        w = ws[0].to(se.device, se.dtype)
+        w = ws[0].to(se.device, se.dtype).clamp_min(0)
         for x in ws[1:]:
-            w = w * x.to(se.device, se.dtype)
+            w = w * x.to(se.device, se.dtype).clamp_min(0)
         se = se * (w / w.mean(dim=tuple(range(1, w.dim())), keepdim=True).clamp_min(1e-8))
     return se.reshape(se.shape[0], -1).mean(dim=1)
 
@@ -78,7 +78,8 @@ def with_prior(loss, prior, base, se_base, mw, *weights):
     if base is None or mw is None:
         return loss
     # clamped: a face boost (weights above 1, inside the mask) never makes the outside negative
-    return loss + float(prior.weight) * weighted_loss(se_base, *weights, (1.0 - mw).clamp_min(0.0))
+    outside = torch.where(mw.isneginf(), torch.zeros_like(mw), (1.0 - mw).clamp_min(0.0))
+    return loss + float(prior.weight) * weighted_loss(se_base, *weights, outside)
 
 
 def release_memory():
