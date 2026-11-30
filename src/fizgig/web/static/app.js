@@ -6158,7 +6158,7 @@ function maskRefreshPreview() {
 async function maskSamPreview(next) {
   const folder = S.imageFolder;
   if (S.prep.samPreviewBusy) { S.prep.samPending = next ? "next" : (S.prep.samPending || "refresh"); return; }
-  if (S.prep.running || !S.prep.maskOpts?.sam?.path) return;
+  if (S.prep.running || S.prep.maskOpts?.redacted || !S.prep.maskOpts?.sam?.path) return;
   let recipe;
   try { recipe = maskRecipeSnapshot(); } catch (e) { $("maskSamPrevState").textContent = e.message; return; }
   if (!recipe.include.length && !recipe.exclude.length && !recipe.redact.length) {
@@ -6223,12 +6223,23 @@ function maskShow(r) {
     !r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines; everyone else counts as background." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.";
+  const sourceBox = $("maskRedactedSource");
+  sourceBox.replaceChildren();
+  if (r.redacted) {
+    sourceBox.append(el("span", {class: "field-hint", text: "This is a redacted dataset. To regenerate masks, use the original source; painting existing masks is still available."}));
+    if (r.redacted.source_folder) sourceBox.append(el("button", {class: "btn", text: "Open source dataset", onclick: () => {
+      $("imageFolder").value = r.redacted.source_folder;
+      $("imageFolder").dispatchEvent(new Event("change"));
+      maskInfo();
+    }}));
+  }
+  sourceBox.style.display = r.redacted ? "" : "none";
   const redacting = sam && !!S.prep.recipe?.redact.some(x => x.prompt.trim());
   $("maskReplace").disabled = redacting;
   $("maskRun").textContent = redacting ? "Create redacted dataset" : "Make masks";
-  $("maskRun").disabled = (sam ? !(r.sam || {}).path : !r.available) || !r.pictures || S.prep.running ||
+  $("maskRun").disabled = !!r.redacted || (sam ? !(r.sam || {}).path : !r.available) || !r.pictures || S.prep.running ||
     (subj.checked && !subjectAvailable) || S.prep.maskFolder !== S.imageFolder;
-  if (subj.checked && !subjectAvailable) $("maskSamPreview").disabled = true;
+  if (r.redacted || (subj.checked && !subjectAvailable)) $("maskSamPreview").disabled = true;
 }
 // Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
 const MASK_STOP = {timer: null};

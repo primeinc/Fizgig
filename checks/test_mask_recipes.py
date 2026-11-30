@@ -165,6 +165,13 @@ def test_redaction_is_new_dataset_with_no_old_captions(tmp_path):
     assert R.read_recipe(dest) == r
     assert not list(tmp_path.glob(".fizgig-redacting-*"))
     assert not (src / "photo-masklabel.png").exists()
+    assert R.redaction_info(dest) == {"source_folder": str(src)}
+    with pytest.raises(ValueError, match="original source dataset"):
+        sammask._make_folder(seg, str(dest), [], [], True, None, None, lambda *a: None, recipe=r)
+    (dest / R.REDACTION_FILENAME).write_text("{broken")
+    assert R.redaction_info(dest) == {"source_folder": ""}
+    with pytest.raises(ValueError, match="original source dataset"):
+        R.require_source(dest)
 
 
 def test_cancel_redaction_does_not_publish_partial_dataset(tmp_path):

@@ -263,6 +263,7 @@ def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, lo
     from fizgig.dataset.masks import stop_here
     from fizgig.dataset.prep import load_image, atomic_png_save
     recipe = recipes.normalize(recipe) if recipe is not None else _legacy_recipe(include, exclude)
+    recipes.require_source(folder)
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)
     if not pics:
@@ -319,6 +320,7 @@ def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, lo
                 log(f"{i} of {len(pics)} pictures\n")
         if derived and not counts.get("stopped"):
             recipes.save_recipe(staging, recipe)
+            recipes.save_redaction(staging, folder, recipe)
             os.rename(staging, dest)
             staging = None
             counts["output_folder"] = dest
@@ -362,6 +364,7 @@ def preview(folder, include, exclude, path, shown=(), n=2, side=320):
 
 def preview_recipe(folder, recipe, path, shown=(), names=None, n=2, side=320, view="combined",
                    kind=None, index=None, subject=None, detector=None):
+    recipes.require_source(folder)
     if not _use.acquire(blocking=False):
         raise ValueError("Masks are being made now. Wait for them to finish.")
     try:

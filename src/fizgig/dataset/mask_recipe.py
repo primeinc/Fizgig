@@ -9,6 +9,7 @@ import numpy as np
 
 
 FILENAME = "fizgig_masks.json"
+REDACTION_FILENAME = "fizgig_redaction.json"
 VERSION = 1
 MAX_ROWS = 64
 DEFAULT = {"version": VERSION, "method": "sam3.1", "person_kind": "person", "subject_only": False,
@@ -163,21 +164,55 @@ def read_recipe(folder):
         return None
 
 
-def write_recipe_file(path, recipe):
+def _write_json_file(path, data):
     """Atomic replacement, including concurrent writers' distinct temp files."""
-    recipe = normalize(recipe)
     directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".mask-recipe-", suffix=".tmp", dir=directory)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(recipe, f, indent=2, ensure_ascii=False)
+            json.dump(data, f, indent=2, ensure_ascii=False)
             f.write("\n")
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return recipe
+    return data
+
+
+def write_recipe_file(path, recipe):
+    return _write_json_file(path, normalize(recipe))
+
+
+def redaction_info(folder):
+    """A generated dataset is not a source for new automatic masks. Only resolve a sibling source."""
+    path = os.path.join(folder, REDACTION_FILENAME)
+    if not os.path.lexists(path):
+        return None
+    source_folder = ""
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = json.load(f)
+        name = info.get("source", "")
+        if (info.get("version") == VERSION and isinstance(name, str) and name not in ("", ".", "..")
+                and name == os.path.basename(name) and "/" not in name and "\\" not in name):
+            candidate = os.path.join(os.path.dirname(os.path.abspath(folder)), name)
+            if os.path.isdir(candidate) and not os.path.samefile(candidate, folder):
+                source_folder = candidate
+    except (OSError, ValueError, AttributeError):
+        pass  # still a derived dataset; a damaged manifest must not permit regeneration
+    return {"source_folder": source_folder}
+
+
+def require_source(folder):
+    if redaction_info(folder) is not None:
+        raise ValueError("This is a redacted dataset. Generate masks from the original source dataset instead.")
+
+
+def save_redaction(folder, source, recipe):
+    return _write_json_file(os.path.join(folder, REDACTION_FILENAME),
+                            {"version": VERSION, "source": os.path.basename(os.path.abspath(source)),
+                             "recipe": normalize(recipe)})
 
 
 def save_recipe(folder, recipe):

@@ -4077,6 +4077,7 @@ class Handler(BaseHTTPRequestHandler):
                     recipe_error = str(e)
             job = prep_jobs.status()
             return self.json({"recipe": recipe, "recipe_error": recipe_error, "presets": mask_recipe.presets(),
+                              "redacted": mask_recipe.redaction_info(folder) if folder and os.path.isdir(folder) else None,
                               "output_folder": job.get("output_folder", "") if job["folder"] == folder else "",
                               "kinds": automask.KINDS, "available": automask.available(),
                               "model_here": os.path.isfile(automask.model_path(user_data.MODELS_DIR)),
@@ -5510,6 +5511,7 @@ class Handler(BaseHTTPRequestHandler):
                 if not os.path.isdir(folder):
                     return self.json({"error": "Choose the training folder first."}, 400)
                 try:
+                    mask_recipe.require_source(folder)
                     recipe = mask_recipe.normalize(b.get("recipe") or {"include": b.get("include"), "exclude": b.get("exclude")})
                     if not mask_recipe.prompts(recipe):
                         raise ValueError("Add at least one mask or redaction prompt.")
@@ -5573,6 +5575,7 @@ class Handler(BaseHTTPRequestHandler):
                         captions.unload()
                         sam = None
                         from fizgig.dataset import mask_recipe
+                        mask_recipe.require_source(folder)
                         recipe = b.get("recipe")
                         if recipe is not None:
                             recipe = mask_recipe.normalize(recipe)

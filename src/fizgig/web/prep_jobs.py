@@ -392,6 +392,7 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None):
     from fizgig.user_data import MODELS_DIR
     if not folder or not os.path.isdir(folder):
         raise ValueError("Choose the training folder on the Start tab first.")
+    mask_recipe.require_source(folder)
     if sam is not None:
         if not sam.get("path"):
             raise ValueError("SAM 3.1 isn't here yet: press Download on the masks card.")

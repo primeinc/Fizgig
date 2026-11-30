@@ -55,11 +55,11 @@ SAM 3.1 is Meta's Segment Anything model. The first time, press **Download** on 
 
 ### …remove something from the actual training pictures?
 
-Add phrases under **Redact these**, select a replacement color and padding, then preview **Redacted image**. Redaction overwrites the detected pixels (including transparency), before latent encoding. By default it also hard-excludes those pixels from loss. The **Create redacted dataset** button writes a new sibling folder and keeps your source images and captions untouched. Select **Use redacted dataset** and caption that new folder before caching/training it. Old captions and latent caches are not copied.
+Add phrases under **Redact these**, select a replacement color and padding, then preview **Redacted image**. Redaction overwrites the detected pixels (including transparency), before latent encoding. By default it also hard-excludes those pixels from loss. The **Create redacted dataset** button writes a new sibling folder and keeps your source images and captions untouched. Select **Use redacted dataset** and caption that new folder before caching/training it. Old captions and latent caches are not copied. A redacted dataset records its applied recipe and source in `fizgig_redaction.json`. Automatic mask generation and SAM previews must run on the original source, not on already-redacted pixels; use **Open source dataset** to return to it.
 
 A model can miss an object or its edges: inspect the generated pictures, including any no-match warnings. Redaction removes the detected source pixels, not necessarily every clue to the object's identity or shape. This feature is for still images, not video/audio. A hard loss exclusion alone does not hide content from the model's input.
 
-Hard-exclusion masks store an alpha plane and PNG metadata in the same `-masklabel.png` file. Keep them in Fizgig or an editor that preserves both. Ordinary grayscale masks still work. Fizgig's mask editor preserves hard regions; regenerate the recipe to change them.
+Hard exclusions also bypass H3 reference-distillation errors and the separate unmasked DOP (Differential Output Preservation) pass on those pictures. The remaining image can still affect model attention and encoding; zero direct loss is not semantic invisibility. Hard-exclusion masks store an alpha plane and PNG metadata in the same `-masklabel.png` file. Keep them in Fizgig or an editor that preserves both. Ordinary grayscale masks still work. Fizgig's mask editor preserves hard regions; regenerate the recipe to change them.
 
 ### …keep only my subject when there are other people in the picture?
 

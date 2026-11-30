@@ -184,6 +184,9 @@ def main():
                 use.click()
                 expect(page.locator("#imageFolder")).to_have_value(str(derived))
                 expect(page.get_by_role("textbox", name="redact prompt 1")).to_have_value("necklace")
+                expect(page.locator("#maskRun")).to_be_disabled()
+                expect(page.get_by_role("button", name="Open source dataset")).to_be_visible()
+                assert R.redaction_info(str(derived)) == {"source_folder": str(a)}
                 cases.append("redaction job, original preservation and dataset switch")
 
                 page.set_viewport_size({"width": 390, "height": 844})
@@ -199,6 +202,10 @@ def main():
                 }""")
                 assert geometry["left"] >= -2 and geometry["right"] <= geometry["width"] + 2 and not geometry["overflow"], geometry
                 page.screenshot(path=str(output / "narrow.png"))
+                page.get_by_role("button", name="Open source dataset").click()
+                expect(page.locator("#imageFolder")).to_have_value(str(a))
+                expect(page.locator("#maskRun")).to_be_enabled()
+                cases.append("redaction regeneration only from original source")
                 assert not errors, errors
                 browser.close()
                 cases.append("narrow viewport, no browser exceptions")
