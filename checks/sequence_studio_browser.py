@@ -1,0 +1,223 @@
+"""Real browser smoke: shipped page, native HTTP upload, caption result and queue.
+
+The only inference double is the caption worker's model output. No GPU worker
+is launched. Synthetic video bytes are not presented as inference results.
+Run explicitly: python checks/sequence_studio_browser.py
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import ThreadingHTTPServer
+from unittest.mock import patch
+
+from PIL import Image
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+
+def run(root):
+    os.environ["FIZGIG_USER_DATA"] = str(root / "user")
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    from fizgig.web import server, captions, studio_queue
+    from fizgig.sequence import result_path, write_result
+
+    uploads = root / "uploads"
+    outputs = root / "outputs"
+    dataset = root / "dataset"
+    for directory in (uploads, outputs, dataset):
+        directory.mkdir()
+    prefs = Path(server.PREFS_FILE)
+    prefs.parent.mkdir(exist_ok=True, parents=True)
+    prefs.write_text(json.dumps({
+        "welcome_v8_hidden": "1", "sysmem_tip_hidden": "1",
+        "update_check": "0", "input_dataset_dir": str(dataset),
+        "studio_outputs_dir": str(outputs),
+    }), encoding="utf-8")
+    source = root / "source"
+    source.mkdir()
+    files = []
+    for i in range(4):
+        p = source / f"anchor{i}.png"
+        Image.new("RGB", (80, 96), (i * 50, 20, 100)).save(p)
+        files.append(p)
+    ref = source / "reference.png"
+    Image.new("RGB", (80, 96), (50, 120, 30)).save(ref)
+    originals = {p: p.read_bytes() for p in files + [ref]}
+    weights = root / "fake-qwen.safetensors"
+    weights.touch()
+    calls = []
+
+    def caption_worker(prefs, model_path, folder, model, label, instruction,
+                       max_tokens, trigger, overwrite, clips, **kwargs):
+        paths = [Path(p) for p in kwargs["only"]]
+        assert model == captions.QWEN_KEY
+        assert model_path == str(weights)
+        assert all(p.is_file() and p.parent == uploads for p in paths)
+        calls.append((paths, instruction))
+        if '"capture_time"' in instruction:
+            i = int(re.search(r"anchor(\d)", paths[0].name).group(1))
+            time = f"2024-02-29T10:0{i}:00"
+            text = json.dumps({"caption": f"Observed keystone {i}",
+                               "capture_time": time, "timestamp_evidence": time})
+        elif instruction.startswith("First two images"):
+            text = "Move between the ordered endpoints."
+        elif len(paths) == 1:
+            text = "Appearance reference."
+        else:
+            text = "Consistent scene."
+        ident = kwargs["sequence_id"]
+        write_result(result_path(captions.JOB_DIR, ident),
+                     {"id": ident, "status": "done", "text": text})
+        return {"id": ident, "files": len(paths)}
+
+    class Handler(server.Handler):
+        password = None
+        local_only = True
+
+    with patch.object(server, "UPLOAD_FILES", str(uploads)), \
+         patch.object(server, "captioner_for", return_value=str(weights)), \
+         patch.object(captions, "ai_captions", side_effect=caption_worker):
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{httpd.server_port}"
+        try:
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(headless=True)
+                page = browser.new_page(viewport={"width": 1500, "height": 1000})
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.on("dialog", lambda dialog: dialog.accept())
+                # No remote web resources needed for a local test.
+                page.route("**/*", lambda route: route.continue_()
+                           if route.request.url.startswith(base + "/") else route.abort())
+                page.goto(base, wait_until="domcontentloaded")
+                page.wait_for_selector("#bootCover.done", state="attached", timeout=90000)
+                tab = page.locator('[data-tab="sequence"]')
+                tab.click()
+                expect(page.locator("#tab-sequence")).to_be_visible()
+                expect(page.locator("#seqSettings select").first).to_be_visible(timeout=30000)
+                page.locator("#seqAddAnchors").set_input_files([str(p) for p in files])
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(4, timeout=30000)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                page.locator("#seqAddRefs").set_input_files(str(ref))
+                expect(page.locator("#seqRefs .seq-card")).to_have_count(1)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+
+                def project():
+                    return page.evaluate("JSON.parse(localStorage.getItem('fizgig_sequence_v1'))")
+
+                p = project()
+                assert [a["name"] for a in p["anchors"]] == [f.name for f in files]
+                assert "frame" not in p["refs"][0]
+                for a in p["anchors"] + p["refs"]:
+                    assert Path(a["path"]).read_bytes() == originals[source / a["name"]]
+                # HTML enumerated draggable attributes must be "true", not an empty boolean attribute.
+                assert page.locator("#seqAnchors .seq-card").first.evaluate("(e) => e.draggable")
+                assert not page.locator("#seqRefs .seq-card").first.evaluate("(e) => e.draggable")
+                timeline = page.locator("#seqTimeline")
+                marker = timeline.locator(".seq-marker").nth(1)
+                marker.scroll_into_view_if_needed()
+                rect, point = timeline.bounding_box(), marker.bounding_box()
+                page.mouse.move(point["x"] + point["width"] / 2, point["y"] + point["height"] / 2)
+                page.mouse.down()
+                page.mouse.move(rect["x"] + rect["width"] * 22 / 123, point["y"] + point["height"] / 2, steps=8)
+                page.mouse.up()
+                expect(timeline.locator(".seq-marker").nth(1)).to_have_attribute("aria-label", "Anchor 2 frame 22")
+                # Move the end marker first, allowing interior frame 57 without clamping.
+                for index, value in ((3, 123), (2, 57)):
+                    field = page.locator("#seqAnchors .seq-card").nth(index).get_by_label("Frame", exact=True)
+                    field.fill(str(value))
+                    field.press("Tab")
+                assert [a["frame"] for a in project()["anchors"]] == [0, 22, 57, 123]
+                page.locator("#seqCaptionAll").click()
+                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=30000)
+                p = project()
+                assert len(calls) == 9, calls  # 4 anchors, 1 ref, 1 global, 3 transitions
+                assert all(a["caption"] and a["time"] and a["evidence"] for a in p["anchors"])
+                assert p["refs"][0]["caption"] == "Appearance reference."
+                assert "frame" not in p["refs"][0] and not p["refs"][0]["time"]
+                assert p["global"] == "Consistent scene."
+                assert len(p["prompts"]) == 3
+                transitions = [paths for paths, prompt in calls if prompt.startswith("First two images")]
+                assert len(transitions) == 3
+                for i, ordered in enumerate(transitions):
+                    assert ordered == [Path(p["anchors"][i]["path"]), Path(p["anchors"][i + 1]["path"]),
+                                       Path(p["refs"][0]["path"])]
+                expect(page.locator("#seqUseTimes")).to_be_enabled()
+                # Timestamp suggestions never apply merely because captioning completed.
+                assert [a["frame"] for a in p["anchors"]] == [0, 22, 57, 123]
+                page.locator("#seqUseTimes").click()
+                assert [a["frame"] for a in project()["anchors"]] == [0, 41, 82, 123]
+                # Restore the explicit off-grid test positions.
+                for index, value in ((1, 22), (2, 57)):
+                    field = page.locator("#seqAnchors .seq-card").nth(index).get_by_label("Frame", exact=True)
+                    field.fill(str(value))
+                    field.press("Tab")
+                # Use real queue persistence, but no runner/worker. Check the exact payloads.
+                page.locator("#seqRender").click()
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(3)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                page.locator("#seqMode").select_option("window")
+                page.locator("#seqRender").click()
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(4)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                page.locator("#seqMode").select_option("continuation")
+                page.locator("#seqCompose").click()
+                page.locator("#seqRender").click()
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                with studio_queue._lock:
+                    items = list(studio_queue._q["items"])
+                assert len(items) == 5
+                for item, pair in zip(items[:3], ((0, 1), (1, 2), (2, 3))):
+                    x = item["render"]["extra"]
+                    assert [k["path"] for k in x["keyframes"]] == [p["anchors"][i]["path"] for i in pair]
+                    assert [k["frame_index"] for k in x["keyframes"]] == [0, x["video"]["frames"] - 1]
+                    assert not x["video"]["pieces"]
+                for item in items[3:]:
+                    assert [k["frame_index"] for k in item["render"]["extra"]["keyframes"]] == [0, 22, 57, 123]
+                assert items[4]["render"]["extra"]["video"]["pieces"]
+                assert "0.917s:" in items[4]["render"]["state"]["prompt"]
+                assert len(json.loads(Path(studio_queue.QUEUE_FILE).read_text(encoding="utf-8"))) == 5
+                # Publish a deliberately synthetic CPU fixture through the real output endpoint.
+                # It exercises the player, not the model.
+                fixture = outputs / "browser-fixture.mp4"
+                subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                                "color=c=blue:s=80x96:r=24", "-t", "0.5", "-pix_fmt",
+                                "yuv420p", "-c:v", "libx264", str(fixture)], check=True)
+                studio_queue.job_ended(items[0]["id"], True, [str(fixture)])
+                player = page.locator("#seqJobs video")
+                expect(player).to_have_count(1, timeout=15000)
+                page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)
+                assert player.evaluate("(v) => v.duration") > 0
+                # Real reload restores project and queue results without recaptioning or requeueing.
+                page.reload(wait_until="domcontentloaded")
+                page.wait_for_selector("#bootCover.done", state="attached", timeout=90000)
+                tab.click()
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(4)
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
+                expect(page.locator("#seqJobs video")).to_have_count(1)
+                assert len(calls) == 9 and len(studio_queue.status()["items"]) == 5
+                assert not errors, errors
+                browser.close()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            thread.join(5)
+    assert all(p.read_bytes() == data for p, data in originals.items())
+    print("Real Chromium passed: native upload, drag, caption HTTP, timestamp opt-in, "
+          "three strategies, persisted queue, video playback and reload; GPU not run.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="fizgig-sequence-browser-") as directory:
+        run(Path(directory))

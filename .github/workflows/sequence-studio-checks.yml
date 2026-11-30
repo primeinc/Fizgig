@@ -3,8 +3,6 @@ name: Sequence Studio CPU verification
 on:
   pull_request:
     branches: [sequence-studio]
-  push:
-    branches: [sequence-studio-spike]
   workflow_dispatch:
 
 concurrency:
@@ -37,6 +35,12 @@ jobs:
       - name: Sequence Studio and native subsystem contracts
         run: |
           python -m pytest checks/test_sequence_studio.py checks/test_sequence_studio_ui.py checks/test_clip_frames_caption.py checks/test_caption_loading_stop.py checks/test_studio_queue.py checks/test_studio_panes.py checks/test_studio_outputs.py -q
+      - name: Install browser test runner
+        run: |
+          python -m pip install playwright==1.57.0
+          python -m playwright install chromium
+      - name: Real Chromium, native HTTP and Studio queue
+        run: python checks/sequence_studio_browser.py
       - name: Full existing CPU suite
         if: always()
         run: python -m pytest checks -q

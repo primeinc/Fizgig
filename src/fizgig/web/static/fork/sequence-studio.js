@@ -121,7 +121,7 @@
     }
     $("seqReadout").textContent=p.frames+" frames · "+((p.frames-1)/g().fps).toFixed(3)+" s to last frame at "+g().fps+" FPS";
     function card(a,i,ref){
-      const c=el("article",{class:"seq-card",draggable:!ref&&!busy}),actions=el("div",{class:"seq-actions"});
+      const c=el("article",{class:"seq-card",draggable:String(!ref&&!busy)}),actions=el("div",{class:"seq-actions"});
       if(!ref){
         actions.append(btn("←",()=>{reorder(p,i,i-1);save();draw();},i===0),btn("→",()=>{reorder(p,i,i+1);save();draw();},i===p.anchors.length-1));
         c.addEventListener("dragstart",e=>e.dataTransfer.setData("text/x-fizgig-anchor",a.id));
@@ -129,7 +129,7 @@
         c.addEventListener("drop",e=>{const from=p.anchors.findIndex(x=>x.id===e.dataTransfer.getData("text/x-fizgig-anchor"));if(!busy&&from>=0){e.preventDefault();e.stopPropagation();reorder(p,from,i);save();draw();}});
       }
       actions.append(btn("Caption",()=>caption([{kind:ref?"ref":"anchor",a}])),btn("Remove",()=>{const arr=ref?p.refs:p.anchors;arr.splice(arr.indexOf(a),1);save();draw();}));
-      c.append(el("img",{src:thumb(a),alt:a.name,loading:"lazy"}),el("strong",{text:(ref?"Reference ":"Keystone ")+(i+1)+": "+a.name}),actions);
+      c.append(el("img",{src:thumb(a),alt:a.name,loading:"lazy",draggable:"false"}),el("strong",{text:(ref?"Reference ":"Keystone ")+(i+1)+": "+a.name}),actions);
       if(!ref){const change=v=>{if(Number.isFinite(v)){move(p,a.id,v);save();}draw();};
         c.append(field("Frame",inp(a.frame,change,"number",{min:0,max:p.frames-1})),field("Playback seconds",inp((a.frame/g().fps).toFixed(3),v=>change(v*g().fps),"number",{step:.001,min:0})));
       }
