@@ -57,6 +57,10 @@
     const out=t.map(x=>f+Math.round((x.t-t[0].t)/d*(last-f)));return out.every((x,i)=>!i||x>out[i-1])?out:null;
   }
   function compose(p,g){return join(p.global,...pairs(p).map(({a,b,prompt})=>"From "+(a.frame/g.fps).toFixed(3)+"s to "+(b.frame/g.fps).toFixed(3)+"s: "+prompt));}
+  function compiledPrompt(p,g){
+    if(p.mode!=="continuation")return compose(p,g);
+    return pairs(p).map(({a,prompt},i)=>(i?(a.frame/g.fps).toFixed(3)+"s: ":"")+join(p.global,prompt)).join("\n");
+  }
   function plan(p,L,only){
     validate(p);if(!L||!L.clip)throw Error("H3 layout unavailable.");
     const g=L.clip;num(p.width,256,4096,"Width");num(p.height,256,4096,"Height");if(p.width%32||p.height%32)throw Error("Canvas must be multiples of 32.");
@@ -86,8 +90,7 @@
         const want=b.frame-a.frame+1,n=nearest(want,g);return job(a.name+" → "+b.name,join(p.global,prompt),[a,b],[0,n-1],n,false,want);});
     }
     if(!p.override.trim()&&pp.some(x=>!x.prompt.trim()))throw Error("Enter every transition prompt or a window override.");
-    let prompt=p.override.trim()||compose(p,g);
-    if(p.mode==="continuation"&&!p.override.trim())prompt=pp.map(({a,prompt},i)=>(i?(a.frame/g.fps).toFixed(3)+"s: ":"")+join(p.global,prompt)).join("\n");
+    const prompt=p.override.trim()||compiledPrompt(p,g);
     return [job(p.mode==="continuation"?"Multi-anchor continuation":"Multi-anchor window",prompt,p.anchors,p.anchors.map(a=>a.frame),p.frames,p.mode==="continuation",p.frames)];
   }
   let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="";
@@ -139,7 +142,7 @@
     $("seqGaps").replaceChildren(...pairs(p).map(({a,b,id,prompt})=>el("article",{class:"seq-card"},el("strong",{text:a.name+" → "+b.name}),
       el("span",{class:"seq-note",text:"Gap "+(b.frame-a.frame)+" frames; pairwise native clip "+nearest(b.frame-a.frame+1,g())+" frames."}),
       area(prompt,v=>{p.prompts[id]=v;save();},4),el("div",{class:"seq-actions"},btn("Infer motion",()=>caption([{kind:"transition",a,b,id}])),btn("Render pair",()=>submit(id))))));
-    timing();
+    timing();$("seqRecover").disabled=!p.pending||busy;
     if(L){
       const sound=el("input",{type:"checkbox",disabled:!L.sound});sound.checked=!!p.sound;sound.addEventListener("change",()=>put(p,"sound",sound.checked));
       $("seqSettings").replaceChildren(field("Checkpoint",select("checkpoint",L.models,true)),field("Base",select("base",L.bases)),
@@ -163,7 +166,7 @@
     finally{lock(false);draw();}
   }
   async function wait(id){for(;;){const r=await api("/api/captions/sequence?id="+encodeURIComponent(id));if(r.status==="done")return r.text;
-    if(!["loading","running"].includes(r.status))throw Error(r.error||"Caption "+r.status+".");
+    if(!["loading","running"].includes(r.status)){const e=Error(r.error||"Caption "+r.status+".");e.terminal=true;throw e;}
     say("Qwen3-VL "+r.status+"…");await new Promise(r=>setTimeout(r,1000));}}
   function body(t){
     if(t.kind==="anchor")return {paths:[t.a.path],instruction:p.anchorInstruction,max_tokens:512};
@@ -171,12 +174,14 @@
     if(t.kind==="global")return {paths:t.anchors.map(a=>a.path),instruction:p.globalInstruction,max_tokens:512};
     const refs=p.refs.slice(0,6);return {paths:[t.a.path,t.b.path,...refs.map(x=>x.path)],max_tokens:512,
       instruction:join(p.motionInstruction,"Interval: "+((t.b.frame-t.a.frame)/g().fps).toFixed(3)+" seconds.","Continuity: "+p.global,
-        "Start: "+(t.a.caption||""),"End: "+(t.b.caption||""),...refs.map((r,i)=>"Reference "+(i+1)+": "+(r.caption||""))).slice(0,12000)};
+        "Start: "+(t.a.caption||""),"End: "+(t.b.caption||""),...p.refs.map((r,i)=>"Reference "+(i+1)+(i<6?" (image supplied)":" (caption only)")+": "+(r.caption||""))).slice(0,12000)};
   }
   function apply(t,text){const a=[...p.anchors,...p.refs].find(x=>x.id===t.anchor);if(t.kind==="anchor"&&a)Object.assign(a,parse(text));
     else if(t.kind==="ref"&&a)a.caption=text;else if(t.kind==="global")p.global=t.append?join(p.global,text):text;else if(t.kind==="transition")p.prompts[t.transition]=text;}
   async function caption(tasks){
-    if(busy||!tasks.length)return;lock(true,"caption");cancelled=false;
+    if(busy||!tasks.length)return;
+    if(p.pending){await recover();if(p.pending)return;}
+    lock(true,"caption");cancelled=false;
     try{
       const st=await api("/api/studio/status"),q=await api("/api/studio/queue");
       if(st.state!=="idle"&&!st.rendering&&!st.worker_busy&&!q.job&&(!q.left||q.paused)){
@@ -186,10 +191,10 @@
         captionID=r.id;p.pending={id:r.id,kind:t.kind,anchor:t.a&&t.a.id,transition:t.id,append:!!t.append};save();
         apply(p.pending,await wait(r.id));delete p.pending;captionID="";save();draw();
       }say(cancelled?"Caption batch stopped.":"Caption batch finished.");
-    }catch(e){say(e.message,true);}finally{captionID="";lock(false);draw();}
+    }catch(e){if(e.terminal){delete p.pending;save();}say(e.message,true);}finally{captionID="";lock(false);draw();}
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;lock(true,"caption");captionID=t.id;
-    try{apply(t,await wait(t.id));say("Recovered caption.");}catch(e){say(e.message,true);}finally{delete p.pending;captionID="";save();lock(false);draw();}}
+    try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
   function allTasks(){const tasks=p.anchors.map(a=>({kind:"anchor",a})).concat(p.refs.map(a=>({kind:"ref",a})));
     for(let i=0;i<p.anchors.length;i+=7)tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
     return tasks.concat(pairs(p).map(t=>({kind:"transition",...t})));
@@ -222,7 +227,9 @@
         if(live){const v={status:live.status,paths:live.paths||[],error:live.error||""};if(j.status!==v.status||j.error!==v.error||JSON.stringify(j.paths)!==JSON.stringify(v.paths)){Object.assign(j,v);changed=true;}}
         else if(["waiting","loading","swapping","rendering"].includes(j.status)){j.status="unavailable";j.error="Job no longer appears in queue.";changed=true;}}
       if(changed)save();drawJobs();$("seqQueueStatus").textContent=q.paused?"Paused: "+q.reason:q.waiting||(q.job?"Studio queue active.":"Studio queue idle.");
-      $("seqResume").disabled=!q.paused;$("seqPause").disabled=q.paused;
+      const st=await api("/api/studio/status");
+      $("seqDiagnostic").textContent=[st.status||st.state||"",Array.isArray(st.progress)?("Progress "+st.progress.join("/")):"",...(st.log||[])].filter(Boolean).join("\n");
+      $("seqResume").disabled=!q.paused;$("seqPause").disabled=q.paused||!q.left;
     }catch(e){$("seqQueueStatus").textContent=e.message;}
     if($("tab-sequence").classList.contains("active"))timer=setTimeout(poll,1500);
   }
@@ -245,16 +252,17 @@
       on(id,"change",e=>{const f=[...e.target.files];e.target.value="";upload(f,ref);});on(drop,"dragover",e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault();});
       on(drop,"drop",e=>{if(e.dataTransfer.files.length){e.preventDefault();upload([...e.dataTransfer.files],ref);}});
     }
+    on("seqRecover","click",()=>recover());
     on("seqCaptionAll","click",()=>caption(allTasks()));on("seqCaptionAnchors","click",()=>caption(p.anchors.map(a=>({kind:"anchor",a}))));
     on("seqInferAll","click",()=>caption(pairs(p).map(t=>({kind:"transition",...t}))));
-    on("seqCancel","click",async()=>{cancelled=true;if(captionID)try{await api("/api/captions/sequence/cancel",{id:captionID});say("Stopping caption.");}catch(e){say(e.message,true);}});
+    on("seqCancel","click",async()=>{cancelled=true;if(captionID)try{const r=await api("/api/captions/sequence/cancel",{id:captionID});say(r.ok?"Stopping caption.":(r.reason||"Caption no longer active."));}catch(e){say(e.message,true);}});
     on("seqUseTimes","click",()=>{const f=suggest(p);if(f&&confirm("Apply reviewed timestamps as relative spacing within current endpoint frames?")){p.anchors.forEach((a,i)=>a.frame=f[i]);save();draw();}});
-    on("seqCompose","click",()=>{p.override=compose(p,g());save();draw();});on("seqRender","click",()=>submit());
+    on("seqCompose","click",()=>{p.override=compiledPrompt(p,g());save();draw();});on("seqRender","click",()=>submit());
     on("seqPause","click",async()=>{try{await api("/api/studio/queue/pause",{reason:"Paused in Sequence Studio."});poll();}catch(e){say(e.message,true);}});
     on("seqResume","click",async()=>{try{await api("/api/studio/queue/resume",{});poll();}catch(e){say(e.message,true);}});
     on("seqExport","click",()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(p,null,2)],{type:"application/json"}));el("a",{href:url,download:"sequence-project.json"}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
     on("seqImport","change",async e=>{const f=e.target.files[0];e.target.value="";if(f)try{const x=validate({...fresh(),...JSON.parse(await f.text())});if(confirm("Replace project? Server images and jobs remain.")){p=x;save();open();}}catch(err){say(err.message,true);}});
     on("seqNew","click",()=>{if(confirm("Clear project? Export first if desired. Server files and jobs remain.")){p=fresh();save();open();}});draw();
   }
-  window.FizgigSequenceStudio=Object.freeze({wire,open,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,plan})});
+  window.FizgigSequenceStudio=Object.freeze({wire,open,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan})});
 })();
