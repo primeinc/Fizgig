@@ -76,7 +76,7 @@ def _waiting():
 def status():
     with _lock:
         return {"items": [{k: i.get(k) for k in ("id", "label", "status", "paths", "error", "queued_at", "lora",
-                                                 "model")} for i in _q["items"]],
+                                                 "model", "metrics")} for i in _q["items"]],
                 "paused": _q["paused"], "reason": _q["reason"], "waiting": _q["waiting"],
                 "left": len(_waiting()), "job": _q["job"]}
 
@@ -151,13 +151,15 @@ def running():
         return _q["job"]
 
 
-def job_ended(job_id, ok, paths=None, error=""):
+def job_ended(job_id, ok, paths=None, error="", metrics=None):
     """studio.py: a job's render finished (its saved files), failed or was cancelled."""
     with _lock:
         it = next((i for i in _q["items"] if i["id"] == job_id), None)
         if it is not None:
             it.update(status="done" if ok else "failed", paths=list(paths or []), error=str(error or ""),
                       ended_at=time.strftime("%Y-%m-%d %H:%M"))
+            if ok and isinstance(metrics, dict):
+                it["metrics"] = dict(metrics)
         if _q["job"] == job_id:
             _q["job"] = ""
         done = [i for i in _q["items"] if i.get("status") in ("done", "failed")]

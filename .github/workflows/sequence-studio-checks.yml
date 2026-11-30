@@ -38,7 +38,10 @@ jobs:
       - name: Install browser test runner
         run: |
           python -m pip install playwright==1.57.0
-          python -m playwright install chromium
+          # GitHub's Linux runner already includes Chrome. Only fetch a browser if absent.
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
+            python -m playwright install chromium
+          fi
       - name: Real Chromium, native HTTP and Studio queue
         run: python checks/sequence_studio_browser.py
       - name: Full existing CPU suite

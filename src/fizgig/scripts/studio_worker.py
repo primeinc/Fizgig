@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 
 import torch
@@ -205,6 +206,7 @@ def _render(c):
         with _engine_lock:
             if eng is None or eng.primary_network is None:
                 raise ValueError("Load a LoRA first.")
+            started = time.perf_counter()
             st = _state(c["state"])
             eng.clear_cancel()
             S["notes"] = {}
@@ -216,8 +218,16 @@ def _render(c):
             desc = S["desc"]
             nolora = None                        # the No-LoRA pane's render, after the pair is up
             same = False                         # the Tweaked render is the Baseline (nothing moved: Studio's maps)
+            metrics = None
             if getattr(desc, "video_workbench", False):
                 paths, nolora = _render_clips(eng, desc, st, c, out, gen)
+                if any("frame_index" in k for k in (c.get("keyframes") or [])):
+                    # The clip path resets CUDA peak counters after encoding guides.
+                    # Wall time includes conditioning, inference, decode and file encoding.
+                    metrics = {"render_seconds": round(time.perf_counter() - started, 3)}
+                    if torch.cuda.is_available():
+                        metrics.update(peak_allocated_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
+                                       peak_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3))
             elif getattr(desc, "audio_workbench", False):
                 paths, nolora = _render_songs(eng, st, c, out, gen)
             else:
@@ -236,7 +246,8 @@ def _render(c):
                     tweak = base if same else eng.generate_preview(st)
                     paths["tweaked"] = os.path.join(out, f"tweaked_{gen}.png")
                     tweak.save(paths["tweaked"])
-            emit(ev="rendered", gen=gen, nolora_pending=nolora is not None, notes=S.get("notes"), same=bool(same), **paths)
+            emit(ev="rendered", gen=gen, nolora_pending=nolora is not None, notes=S.get("notes"), same=bool(same),
+                 **({"metrics": metrics} if metrics is not None else {}), **paths)
             _tidy(out, gen)
             if nolora is not None:               # as the desktop: the pair first, then the base model's own
                 try:
@@ -245,7 +256,6 @@ def _render(c):
                     emit(ev="nolora", gen=gen, aborted=_aborted(e), msg="" if _aborted(e) else str(e))
             # every model (pictures and songs as clips): the render's cached memory goes back to the card between
             # renders, the model staying loaded - room for whatever else runs beside Studio
-            import torch
             torch.cuda.empty_cache()
     except Exception as e:
         if _aborted(e):

@@ -28,3 +28,15 @@ Use the reference checkpoint separately when assessing mixed appearance-referenc
 - No final sequence assembly, retiming, hard-anchor insertion or claimed reconstruction of unrecorded events. Pairwise outputs are independent test clips; continuation produces a native joined clip.
 - CPU tests verify controller behavior, request shape, API auth and worker dispatch without model weights. They cannot demonstrate GPU output quality or throughput.
 - The existing upstream signature gate is unchanged; it may report drift unrelated to this branch. The Sequence Studio CPU workflow independently executes the actual experiment tests and the existing CPU suite.
+
+
+### Per-job measurements
+
+Indexed H3 renders now attach their own worker wall time and, when CUDA
+reports them, peak PyTorch allocated and reserved GiB to the existing queue
+result. These measurements survive page reload and JSON export. Wall time
+covers image conditioning, generation, decode, and video-file encoding in
+the worker, not queue wait, model load, or final output copying. Peak counters
+are reset after guide encoding in the native clip renderer; they do not
+include transient model-load/guide-encoding peaks or other processes' VRAM.
+Compare the same model, resolution, seed and strategy when evaluating them.

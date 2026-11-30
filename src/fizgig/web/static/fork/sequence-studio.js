@@ -213,6 +213,13 @@
     box.replaceChildren(...p.jobs.slice().reverse().map(j=>{
       const c=el("article",{class:"seq-card"},el("strong",{text:j.label+" · "+j.status}),
         el("span",{class:"seq-note",text:j.frames+" native frames; requested "+j.requested+"; seed "+j.seed+"; guides "+j.indices.join(", ")}));
+      if(j.metrics){
+        const m=j.metrics, values=[];
+        if(Number.isFinite(m.render_seconds))values.push("Worker "+m.render_seconds.toFixed(2)+" s");
+        if(Number.isFinite(m.peak_allocated_gib))values.push("Peak allocated "+m.peak_allocated_gib.toFixed(2)+" GiB");
+        if(Number.isFinite(m.peak_reserved_gib))values.push("Peak reserved "+m.peak_reserved_gib.toFixed(2)+" GiB");
+        if(values.length)c.append(el("span",{class:"seq-note",text:values.join(" · ")}));
+      }
       if(j.error)c.append(el("span",{class:"bad",text:j.error}));
       for(const path of j.paths){const href="/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
         if(/\.mp4$/i.test(path))c.append(el("video",{controls:true,preload:"metadata",src:href}));c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
@@ -224,7 +231,7 @@
     clearTimeout(timer);if(!$("tab-sequence").classList.contains("active"))return;
     try{const q=await api("/api/studio/queue");let changed=false;
       for(const j of p.jobs){const live=q.items.find(x=>x.id===j.id);
-        if(live){const v={status:live.status,paths:live.paths||[],error:live.error||""};if(j.status!==v.status||j.error!==v.error||JSON.stringify(j.paths)!==JSON.stringify(v.paths)){Object.assign(j,v);changed=true;}}
+        if(live){const v={status:live.status,paths:live.paths||[],error:live.error||"",metrics:live.metrics||null};if(j.status!==v.status||j.error!==v.error||JSON.stringify(j.paths)!==JSON.stringify(v.paths)||JSON.stringify(j.metrics)!==JSON.stringify(v.metrics)){Object.assign(j,v);changed=true;}}
         else if(["waiting","loading","swapping","rendering"].includes(j.status)){j.status="unavailable";j.error="Job no longer appears in queue.";changed=true;}}
       if(changed)save();drawJobs();$("seqQueueStatus").textContent=q.paused?"Paused: "+q.reason:q.waiting||(q.job?"Studio queue active.":"Studio queue idle.");
       const st=await api("/api/studio/status");

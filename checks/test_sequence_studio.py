@@ -209,3 +209,22 @@ def test_sequence_http_routes_require_token_and_use_request_identity(monkeypatch
         httpd.shutdown()
         httpd.server_close()
         thread.join(3)
+
+
+def test_render_event_persists_worker_metrics(tmp_path, monkeypatch):
+    from fizgig.web import studio, studio_queue
+
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "queue.json"))
+    monkeypatch.setattr(studio_queue, "_q", {"items": [], "paused": False, "reason": "",
+                                             "waiting": "", "job": "", "loaded": True})
+    item = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}}, "sequence")
+    gen = 10
+    monkeypatch.setattr(studio, "_S", {**studio._S, "gens": {gen: {"job": item["id"]}},
+                                         "pending": None})
+    monkeypatch.setattr(studio, "on_job_end", studio_queue.job_ended)
+    monkeypatch.setattr(studio, "autosave", lambda gen: ["/out/a.mp4"])
+    metrics = {"render_seconds": 8.25, "peak_allocated_gib": 9.5, "peak_reserved_gib": 11.0}
+    studio._event({"ev": "rendered", "gen": gen, "metrics": metrics})
+    row = studio_queue.status()["items"][0]
+    assert row["status"] == "done" and row["metrics"] == metrics and row["paths"] == ["/out/a.mp4"]
+    assert json.loads((tmp_path / "queue.json").read_text())[0]["metrics"] == metrics

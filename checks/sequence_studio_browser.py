@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -91,7 +92,10 @@ def run(root):
         base = f"http://127.0.0.1:{httpd.server_port}"
         try:
             with sync_playwright() as pw:
-                browser = pw.chromium.launch(headless=True)
+                executable = next((shutil.which(name) for name in ("google-chrome", "chromium", "chromium-browser")
+                                   if shutil.which(name)), None)
+                browser = pw.chromium.launch(headless=True, executable_path=executable)
+                print(f"Browser: {browser.version} ({executable or 'Playwright managed'})", flush=True)
                 page = browser.new_page(viewport={"width": 1500, "height": 1000})
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
@@ -102,6 +106,7 @@ def run(root):
                 page.goto(base, wait_until="domcontentloaded")
                 page.wait_for_selector("#bootCover.done", state="attached", timeout=90000)
                 tab = page.locator('[data-tab="sequence"]')
+                tab.evaluate("(e) => { e.closest('details').open = true; }")
                 tab.click()
                 expect(page.locator("#tab-sequence")).to_be_visible()
                 expect(page.locator("#seqSettings select").first).to_be_visible(timeout=30000)

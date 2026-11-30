@@ -110,10 +110,12 @@ async function run(source) {
   const invalid={...p,anchors:p.anchors.map((a,i)=>i===1?{...a,time:""}:a)};check(C.suggest(invalid)===null,"Missing keystone timestamp disables suggestion");
   C.reorder(p,0,1);eq(p.anchors[0].name,"anchor1.png","Reorder preserves timeline slots");
   eq(p.anchors[0].frame,0,"Reordered anchor occupies prior slot");
-  queued[0].status="done";queued[0].paths=["/out/clip.mp4"];await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  queued[0].status="done";queued[0].paths=["/out/clip.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
   eq(project().jobs[0].status,"done","Queue status reconciled");
   function walk(n){return [n,...n.children.filter(c=>c&&typeof c==="object"&&c.children).flatMap(walk)];}
   check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("clip.mp4")),"Saved clip preview uses native output endpoint");
+  eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
+  check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
   return checks;
 }
 
