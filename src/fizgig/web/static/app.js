@@ -2973,7 +2973,7 @@ async function ctxSwitch(to) {
       // ...and your Captions tab as it is now (a queued caption job puts its own settings there)
       S.draft = {family: S.family, values: {...S.values}, image_folder: S.imageFolder, all: {...S.all},
         cap: S.cap.opts ? capSettings() : (S.capSaved || {}), addLine: $("capAddLine").checked};
-      api("/api/state", {captions: S.draft.cap}).catch(() => {});
+      writeCapState(S.draft.cap).catch(() => {});
     }
     const mine = S.draft ? {cap: S.draft.cap, addLine: S.draft.addLine} : null;
     if (from === "queue") queueEditing(null);                            // an edit not saved is left as it was
@@ -10103,10 +10103,21 @@ function capTrainingSelection() {
 }
 
 // Queued caption edits stay in memory. Capture the settings now, not after a later job has been opened.
-const saveCapState = debounce((settings) => api("/api/state", {captions: settings}).catch(() => {}), 600);
+let capSaveTimer = null, capSavePending = Promise.resolve();
+function writeCapState(settings) {
+  clearTimeout(capSaveTimer);
+  capSaveTimer = null;
+  // A slow earlier write cannot arrive after an immediate Save as or a subsequent selection.
+  capSavePending = capSavePending.catch(() => {}).then(() => api("/api/state", {captions: settings}));
+  return capSavePending;
+}
 function saveCapSoon() {
   S.capSaved = capSettings();
-  if (!S.capViewing) saveCapState(S.capSaved);
+  if (!S.capViewing) {
+    clearTimeout(capSaveTimer);
+    const settings = S.capSaved;
+    capSaveTimer = setTimeout(() => writeCapState(settings).catch(() => {}), 600);
+  }
 }
 // The queue keeps both the composed instruction and the named template, so concept/extra edits use its own copy.
 const capUi = () => {
@@ -10390,6 +10401,14 @@ function onCapTask() {
   saveCapSoon();
 }
 
+function fillCapOverride(t, chosen, copying = false) {
+  const pick = $("capExhaustiveOverride");
+  pick.replaceChildren(el("option", {value: "", text: "None (use Exhaustive detail)"}));
+  for (const other of S.cap.opts.instruction_tasks)
+    if (copying || !t.saved || other.key !== t.key) pick.append(el("option", {value: other.key, text: other.label}));
+  pick.value = [...pick.options].some(o => o.value === chosen) ? chosen : "";
+}
+
 function openInstr() {
   const t = qwenTask();
   if (!t) return;
@@ -10399,11 +10418,7 @@ function openInstr() {
   $("capInstrReset").style.display = t.saved ? "none" : "";
   $("capInstrDelete").style.display = t.saved ? "" : "none";
   $("capOverrideRow").style.display = t.saved ? "" : "none";
-  const pick = $("capExhaustiveOverride");
-  pick.replaceChildren(el("option", {value: "", text: "None (use Exhaustive detail)"}));
-  for (const other of S.cap.opts.instruction_tasks)
-    if (!t.saved || other.key !== t.key) pick.append(el("option", {value: other.key, text: other.label}));
-  pick.value = t.exhaustive_override || "";
+  fillCapOverride(t, t.exhaustive_override || "");
   // every captioner that follows instructions (Qwen3-VL, JoyCaption) is told the same text for a task: name the one
   // picked. With extra options (JoyCaption) this is only the first part of what it's told - say so, and where the rest is
   const d = capDesc() || {}, who = d.label || "The captioner";
@@ -10428,7 +10443,7 @@ async function capInstructionSaved(key, message, reopen = true) {
   capSentShow();
   S.capSaved = capSettings();
   if (!S.capViewing) {
-    try { await api("/api/state", {captions: S.capSaved}); }
+    try { await writeCapState(S.capSaved); }
     catch (e) { $("capInstrStatus").textContent = message + " Could not save the selection: " + e.message; return; }
   }
   $("capInstrStatus").textContent = message;
@@ -10450,6 +10465,8 @@ function capInstructionSaveAs() {
   const t = qwenTask(), ask = $("capPresetAsk");
   if (!t) return;
   $("capOverrideRow").style.display = "";
+  const original = $("capExhaustiveOverride").value;
+  fillCapOverride(t, original, true);
   const name = el("input", {type: "text", class: "w-path", placeholder: "A name for this instruction"});
   const note = el("span", {class: "field-hint"});
   const save = async (overwrite) => {
@@ -10461,7 +10478,8 @@ function capInstructionSaveAs() {
       if (r.error) throw new Error(r.error);
       if (r.exists) {
         note.replaceChildren(document.createTextNode(`There's an instruction called ${n} already. `),
-          el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => save(true)}));
+          el("button", {class: "btn btn-sm btn-danger", text: "Replace it",
+            onclick: () => save(name.value.trim() === n)}));
         return;
       }
       await capInstructionSaved(r.key, "Saved.");
@@ -10471,7 +10489,7 @@ function capInstructionSaveAs() {
   ask.replaceChildren(el("div", {class: "field-row"}, name,
     el("button", {class: "btn btn-primary", text: "Save", onclick: () => save(false)}),
     el("button", {class: "btn", text: "Cancel", onclick: () => {
-      ask.replaceChildren(); $("capOverrideRow").style.display = t.saved ? "" : "none";
+      ask.replaceChildren(); fillCapOverride(t, original); $("capOverrideRow").style.display = t.saved ? "" : "none";
     }}), note));
   name.focus();
 }
