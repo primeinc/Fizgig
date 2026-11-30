@@ -217,6 +217,7 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         return _MEMO[key]
     import cv2
     import numpy as np
+    from PIL import Image
     from fizgig.dataset.image_dataset import resize_image_to_bucket
     m = read_mask(path)
     out = None
