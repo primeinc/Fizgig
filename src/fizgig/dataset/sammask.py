@@ -97,7 +97,10 @@ def segmenter(path, log=print):
     seg = SAM3Segmenter(path, device="cuda" if cuda else "cpu", dtype=torch.float16 if cuda else torch.float32)
     # A content digest identifies the actual weights, not merely their filename.
     with open(path, "rb") as model_file:
-        seg._fizgig_cache_key = hashlib.file_digest(model_file, "sha256").hexdigest()
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: model_file.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+        seg._fizgig_cache_key = digest.hexdigest()
     with _lock:
         _loaded.update(path=path, stamp=stamp, seg=seg, used=time.time())
     threading.Thread(target=_unload_when_idle, daemon=True).start()
@@ -213,7 +216,7 @@ def picture_details(seg, img, recipe, subject=None, detector=None):
         prompts.append("person")
     found = _cached_found(seg, arr, prompts)
     shape = arr.shape[:2]
-    own, note = _subject_outline(img, found, subject, detector)
+    own, note = _subject_outline(flatten(img), found, subject, detector)
     detected = recipes.layers(found, shape)
     m, hard, redact = recipes.compose(recipe, detected, shape, own)
     return m, hard, redact, detected, note
