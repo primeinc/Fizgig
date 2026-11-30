@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from fizgig.dataset.automask import pictures
-from fizgig.dataset.masks import MASK_SUFFIX, MIN_COVER, folder_names, mask_for, read_mask
+from fizgig.dataset.masks import MASK_SUFFIX, folder_names, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
 from fizgig.utils.upright import upright
 
 
@@ -86,13 +86,14 @@ def save(folder, name, png_data_url):
     out = os.path.join(folder, os.path.splitext(name)[0] + MASK_SUFFIX + ".png")
     if old and old.lower().endswith(".png"):
         out = old                                         # same file, so a running run keeps finding it
-    if float(np.asarray(mask, np.float32).mean()) / 255.0 < MIN_COVER:
+    generated = bool(old and recipe_mask(old))
+    hard = hard_mask(old) if old else None
+    # Empty generated masks are explicit skips; a manually cleared legacy mask remains a clear operation.
+    if not mask.getbbox() and not generated and hard is None:
         if old:
             os.remove(old)
         return {"removed": True}
-    tmp = out + ".part"
-    mask.save(tmp, "PNG")
-    os.replace(tmp, out)
+    save_recipe_mask(out, mask, hard, generated=generated)
     if old and os.path.normcase(old) != os.path.normcase(out):
         os.remove(old)                                    # one mask per picture
     return {"saved": True}
