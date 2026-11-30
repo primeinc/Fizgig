@@ -64,7 +64,7 @@ def test_named_caption_instructions_in_real_browser(tmp_path):
         log_file = tmp_path / (phase + ".log")
         with log_file.open("w+") as log:
             proc = subprocess.Popen([sys.executable, "-u", "-c", SERVER, str(port_file)],
-                                    cwd=ROOT, env=env, stdout=log, stderr=log)
+                                    cwd=ROOT / "src", env=env, stdout=log, stderr=log)
             try:
                 deadline = time.monotonic() + 20
                 while not port_file.exists() and proc.poll() is None and time.monotonic() < deadline:
