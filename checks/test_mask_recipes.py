@@ -258,3 +258,18 @@ def test_real_dataset_skips_empty_and_loads_hard_mask(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="hard exclusion disappeared"):
         for i in range(len(bm)):
             bm[i]
+
+
+def test_single_hard_pixel_survives_downsampling(tmp_path):
+    p = tmp_path / "tiny-masklabel.png"
+    hard = np.zeros((1024, 1024), bool)
+    hard[400, 400] = True
+    masks.save_recipe_mask(p, np.ones(hard.shape, np.float32), hard)
+    out = masks.load_mask(str(p), (1024, 1024), (32, 32), (4, 4))
+    assert np.isneginf(out[1, 1])
+    assert np.isneginf(out).sum() == 1
+    shrunk = masks.resize_hard_mask(masks.hard_mask(p), (8, 8))
+    assert np.count_nonzero(np.asarray(shrunk)) == 1
+    assert np.asarray(shrunk)[3, 3] == 255
+    out = masks.load_mask(str(p), (32, 32), (32, 32), (4, 4))
+    assert np.isneginf(out[1, 1]) and np.isneginf(out).sum() == 1

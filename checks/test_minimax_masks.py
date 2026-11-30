@@ -279,3 +279,48 @@ def test_hard_exclusions_reach_h3_video_and_preservation_loss():
     got = compute_loss(dit, lat.to(DTYPE), _TXT, sigma=sigma, noise=noise,
                        loss_mask=all_hard, prior=p)[0].float()
     assert got == 0.0
+
+
+def test_reference_distillation_weights_both_errors_and_gradients():
+    from types import SimpleNamespace
+    from fizgig.minimax.common import compute_distill_loss
+
+    class Model:
+        patch_size = (1, 2, 2)
+        pack_audio_rows = False
+
+        def __init__(self):
+            self.multiplier = 1.0
+            self.student = torch.arange(24 * 4 * 4, dtype=torch.float32).reshape(1, 24, 1, 4, 4)
+            self.student = (self.student / 100).requires_grad_()
+
+        def __call__(self, x, t, txt, *args, **kwargs):
+            return self.student if self.multiplier else torch.ones_like(x) * 2
+
+    model = Model()
+    net = SimpleNamespace(unet_loras=[model])
+    lat = torch.ones(1, 24, 1, 5, 5)
+    noise = torch.zeros_like(lat)
+    m = torch.full((1, 1, 5, 5), 0.4)
+    m[..., 0, :] = -torch.inf
+    m[..., 1, :] = 1.0
+    m[..., -1, :] = 100  # dropped by the patch crop
+    weights = m[..., :4, :4].clamp_min(0)
+    parts = {}
+    kwargs = dict(text_ref=_TXT, ref_latents=[lat], noise=noise, distill_weight=0.7,
+                  generator=torch.Generator().manual_seed(42))
+    got, _ = compute_distill_loss(model, net, lat, _TXT, loss_mask=m, parts_out=parts, **kwargs)
+    teacher = _weighted((model.student.detach() - 2).square().mean(dim=1), weights)
+    photo = _weighted((model.student.detach() - 1).square().mean(dim=1), weights)
+    assert torch.allclose(got, 0.7 * teacher + 0.3 * photo, atol=1e-6)
+    assert parts["teacher"] == pytest.approx(float(teacher))
+    assert parts["photo"] == pytest.approx(float(photo))
+    assert model.multiplier == 1.0
+    got.backward()
+    assert model.student.grad[..., 0, :].eq(0).all()
+    assert model.student.grad[..., 1:, :].abs().sum() > 0
+    model.student.grad.zero_()
+    got, _ = compute_distill_loss(model, net, lat, _TXT, loss_mask=torch.full_like(m, -torch.inf), **kwargs)
+    assert torch.isfinite(got) and got == 0
+    got.backward()
+    assert model.student.grad.eq(0).all()

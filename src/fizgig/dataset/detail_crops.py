@@ -339,7 +339,7 @@ def make(folder, mp, log=print, ext=".txt"):
     mask crop and caption. A crop whose picture left the folder goes, with its caption. Returns the crops with no
     caption yet."""
     from PIL import Image
-    from fizgig.dataset.masks import (mask_for_stem, recipe_mask, hard_mask, read_mask, save_recipe_mask)
+    from fizgig.dataset.masks import (mask_for_stem, recipe_mask, hard_mask, read_mask, save_recipe_mask, resize_hard_mask)
     from fizgig.utils.image import flatten
     from fizgig.utils.upright import open_upright
     s = side(mp)
@@ -414,7 +414,7 @@ def make(folder, mp, log=print, ext=".txt"):
                 if m.size != (w, h):
                     m = m.resize((w, h))
                 if hard is not None and hard.size != (w, h):
-                    hard = hard.resize((w, h), Image.Resampling.NEAREST)
+                    hard = resize_hard_mask(hard, (w, h))
                 box = (x, y, x + s, y + s)
                 save_recipe_mask(mask_out, m.crop(box), hard.crop(box) if hard is not None else None)
             else:

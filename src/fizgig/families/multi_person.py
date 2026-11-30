@@ -279,7 +279,7 @@ def subject_as_written(trigger, cls="", kind="auto"):
             "kind": _kind(kind, phrase.split()[-1])}, ""
 
 
-def _square(im, size=PANEL, center=None):
+def _square(im, size=PANEL, center=None, *, hard=False):
     """The largest square, no zoom: centred on `center` (x, y) as far as the picture's edges allow, else the middle."""
     from PIL import Image
     w, h = im.size
@@ -287,7 +287,11 @@ def _square(im, size=PANEL, center=None):
     cx, cy = center or (w / 2, h / 2)
     left = int(min(max(cx - m / 2, 0), w - m))
     top = int(min(max(cy - m / 2, 0), h - m))
-    return im.crop((left, top, left + m, top + m)).resize((size, size), Image.LANCZOS)
+    crop = im.crop((left, top, left + m, top + m))
+    if hard:
+        from fizgig.dataset.masks import resize_hard_mask
+        return resize_hard_mask(crop, (size, size))
+    return crop.resize((size, size), Image.LANCZOS)
 
 
 FACECROP = "FaceCrop_"          # Image Prep's face crops (dataset/prep.py): already framed on the face, never re-cropped
@@ -352,7 +356,7 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
     training photo next to a stranger, side at random, the caption stranger-first with the fused trigger). The
     training photo's half: see _picks. Rebuilt only when what it was built from changes."""
     from PIL import Image
-    from fizgig.dataset.masks import mask_for, recipe_mask, recipe_mask_empty, read_mask, hard_mask, save_recipe_mask
+    from fizgig.dataset.masks import mask_for, recipe_mask, recipe_mask_empty, read_mask, hard_mask, save_recipe_mask, resize_hard_mask
     people = strangers()
     faces = _Faces(log)
     for s in subjects:
@@ -422,9 +426,9 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
                 hsheet = None
                 if hard is not None:
                     if hard.size != original.size:
-                        hard = hard.resize(original.size, Image.Resampling.NEAREST)
+                        hard = resize_hard_mask(hard, original.size)
                     hsheet = Image.new("L", msheet.size, 0)
-                    hsheet.paste(_square(hard, center=center), offset)
+                    hsheet.paste(_square(hard, center=center, hard=True), offset)
                 save_recipe_mask(mask_out, msheet, hsheet)
             else:
                 msheet.save(mask_out)

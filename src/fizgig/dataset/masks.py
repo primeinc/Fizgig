@@ -142,6 +142,23 @@ def hard_mask(path):
         return ImageOps.invert(im.getchannel("A"))
 
 
+def as_hard_mask(hard):
+    """Positive or negative filter support means excluded, including sub-byte resampling weights."""
+    from PIL import Image
+    import numpy as np
+    return Image.fromarray((np.asarray(hard) != 0).astype(np.uint8) * 255, "L")
+
+
+def resize_hard_mask(hard, size):
+    """Conservative area overlap: any hard source pixel contributing to an output pixel wins."""
+    import cv2
+    import numpy as np
+    if hard.size == tuple(size):
+        return as_hard_mask(hard)
+    data = (np.asarray(hard) != 0).astype(np.float32)
+    return as_hard_mask(cv2.resize(data, tuple(size), interpolation=cv2.INTER_AREA))
+
+
 def save_recipe_mask(path, mask, hard=None, generated=True):
     """Atomic PNG write; ordinary viewers see the same black/white training mask."""
     from PIL import Image, ImageOps
@@ -155,12 +172,7 @@ def save_recipe_mask(path, mask, hard=None, generated=True):
     if generated:
         info.add_text(RECIPE_MARKER, "1")
     if hard is not None:
-        if not isinstance(hard, Image.Image):
-            hard = Image.fromarray(np.asarray(hard, dtype=np.uint8) * 255, "L")
-        hard = hard.convert("L")
-        if hard.size != mask.size:
-            hard = hard.resize(mask.size, Image.Resampling.NEAREST)
-        hard = hard.point(lambda x: 255 if x else 0)
+        hard = resize_hard_mask(as_hard_mask(hard), mask.size)
         if hard.getbbox():
             mask.paste(0, mask=hard)
             mask.putalpha(ImageOps.invert(hard))
@@ -252,11 +264,12 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         if recipe_mask_empty(path):
             out.fill(-np.inf)  # an explicit skip edited during a run still contributes no direct or prior loss
         if hard is not None:
-            if hard.size != tuple(image_size):
-                hard = hard.resize(tuple(image_size), Image.Resampling.NEAREST)
-            hp = resize_image_to_bucket(hard, tuple(bucket_reso)).astype(np.float32) / 255.0
-            # Conservatively exclude a latent cell if any of its resized pixels are hard-excluded.
-            hp = cv2.resize(hp, (int(latent_hw[1]), int(latent_hw[0])), interpolation=cv2.INTER_AREA)
+            hard = resize_hard_mask(hard, image_size)
+            # Match the image's centre crop and resampling support, in float so even tiny hard
+            # regions survive downsampling. Lanczos's negative lobes also touch excluded content.
+            hp = resize_image_to_bucket(hard.convert("F"), tuple(bucket_reso))
+            hp = cv2.resize((hp != 0).astype(np.float32), (int(latent_hw[1]), int(latent_hw[0])),
+                            interpolation=cv2.INTER_AREA)
             out[hp > 0] = -np.inf
     if len(_MEMO) > 4096:
         _MEMO.clear()

@@ -272,7 +272,7 @@ class Prep:
         crop (crop: the mask -> its cropped version) and the output's name, its original going to originals/ with the
         picture (unless replacing); otherwise it only takes the output's name if that changed. Called after the
         picture is saved and its original handled."""
-        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
+        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask, resize_hard_mask
         m = mask_for(filepath)
         if not m:
             return
@@ -286,7 +286,7 @@ class Prep:
         hard = hard_mask(m)
         generated = recipe_mask(m)
         if hard is not None:
-            hard = crop(hard)
+            hard = crop(hard.convert("F"))
         if not replace:
             d = self._originals_for(folder)
             os.makedirs(d, exist_ok=True)
@@ -301,7 +301,7 @@ class Prep:
 
     def crop_mask_for(self, filepath, size, face, padding, crop_path):
         """Masked training: a face close-up made from a picture with a mask gets that mask, cropped the same way."""
-        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
+        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask, resize_hard_mask
         from fizgig.face_utils import crop_to_face
         m = mask_for(filepath)
         if not m:
@@ -311,7 +311,7 @@ class Prep:
         out = os.path.splitext(crop_path)[0] + MASK_SUFFIX + ".png"
         hard = hard_mask(m)
         if hard is not None:
-            hard = crop_to_face(hard.resize(size) if hard.size != size else hard, face, padding)
+            hard = crop_to_face(resize_hard_mask(hard, size), face, padding)
         if recipe_mask(m) or hard is not None:
             save_recipe_mask(out, mk, hard, generated=recipe_mask(m))
         else:

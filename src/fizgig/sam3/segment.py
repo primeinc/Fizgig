@@ -103,7 +103,7 @@ class SAM3Segmenter:
         """image: uint8 (H, W, 3). prompts: short phrases. -> [{"prompt", "score", "box" (x1, y1, x2, y2) pixels,
         "mask" bool (H, W)}, ...], strongest first per prompt; max_each keeps that many per prompt (None = all)."""
         H, W = image.shape[:2]
-        img = torch.from_numpy(np.ascontiguousarray(image[..., :3])).to(self.device, torch.float32) / 255.0
+        img = torch.from_numpy(np.array(image[..., :3], copy=True, order="C")).to(self.device, torch.float32) / 255.0
         frame = F.interpolate(img.permute(2, 0, 1)[None], size=(SIZE, SIZE), mode="bilinear").to(self.dtype)
         found = []
         for prompt in prompts:
@@ -124,7 +124,7 @@ class SAM3Segmenter:
         """image: uint8 (H, W, 3); points: [(x, y, 1 = this / 0 = not this)] in its pixels -> bool (H, W): the object
         at the points, through SAM's decoder (SAM3_Detect's point path)."""
         H, W = image.shape[:2]
-        img = torch.from_numpy(np.ascontiguousarray(image[..., :3])).to(self.device, torch.float32) / 255.0
+        img = torch.from_numpy(np.array(image[..., :3], copy=True, order="C")).to(self.device, torch.float32) / 255.0
         frame = F.interpolate(img.permute(2, 0, 1)[None], size=(SIZE, SIZE), mode="bilinear").to(self.dtype)
         coords = torch.tensor([[[x / W * SIZE, y / H * SIZE] for x, y, _l in points]], dtype=self.dtype, device=self.device)
         labels = torch.tensor([[int(l) for _x, _y, l in points]], dtype=torch.int32, device=self.device)

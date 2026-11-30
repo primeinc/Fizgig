@@ -1335,7 +1335,7 @@ def lora_disabled(network):
 
 def compute_distill_loss(model, network, latent, text_plain, *, text_ref, ref_latents,
                          text_token_tags=None, distill_weight=0.8, shift=None, generator=None,
-                         noise=None, seed=0, parts_out=None):
+                         noise=None, seed=0, parts_out=None, loss_mask=None):
     """Reference distillation: teach the LoRA to behave, from text alone, as if it had been
     shown the reference photo.
 
@@ -1343,6 +1343,7 @@ def compute_distill_loss(model, network, latent, text_plain, *, text_ref, ref_la
       teacher — frozen base, LoRA off, conditioning WITH the reference (vision blocks + ref rows)
       student — LoRA on, conditioning WITHOUT it
     loss = w * MSE(student, teacher) + (1 - w) * MSE(student, x0 - noise)
+    Both errors use the same optional per-cell training mask as compute_loss.
 
     The photo term is what keeps real photographic detail available: pure distillation caps the
     LoRA at exactly the teacher's habits and can never exceed them. The teacher term is what
@@ -1363,6 +1364,7 @@ def compute_distill_loss(model, network, latent, text_plain, *, text_ref, ref_la
     _Hc, _Wc = (_H // _ph) * _ph, (_W // _pw) * _pw
     if (_Hc, _Wc) != (_H, _W):
         x0 = x0[..., :_Hc, :_Wc].contiguous()
+    mw = None if loss_mask is None else loss_mask.float().to(device)[..., :_Hc, :_Wc]
     if noise is None:
         noise = torch.randn(x0.shape, device=device, generator=generator, dtype=torch.float32)
     else:
@@ -1387,12 +1389,19 @@ def compute_distill_loss(model, network, latent, text_plain, *, text_ref, ref_la
                         text_token_tags=text_token_tags, seed=seed).float()
     student = model(noised, t, text_plain, audio_noise).float()
 
+    from fizgig.families.driver import weighted_loss
+
+    def mse(target):
+        if mw is None:
+            return F.mse_loss(student, target)
+        return weighted_loss((student - target).pow(2).mean(dim=1), mw)
+
     w = float(distill_weight)
-    teacher_mse = F.mse_loss(student, teacher.detach())
+    teacher_mse = mse(teacher.detach())
     loss = w * teacher_mse
     photo_mse = None
     if w < 1.0:
-        photo_mse = F.mse_loss(student, (x0 - noise).float())
+        photo_mse = mse((x0 - noise).float())
         loss = loss + (1.0 - w) * photo_mse
     if parts_out is not None:
         # The RAW errors, before the 0.8/0.2 weights. The weights are already known; what is not
