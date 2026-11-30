@@ -112,12 +112,12 @@ def _rotated(path):
     return exif_rotated(path)
 
 
-def atomic_png_save(img, output_path):
+def atomic_png_save(img, output_path, **save_options):
     """Write to a temp file then os.replace: in-place mode saves over the original, and a crash mid-write used to
     truncate the source photo beyond recovery."""
     tmp = output_path + ".fizgig-tmp"
     try:
-        img.save(tmp, "PNG")
+        img.save(tmp, "PNG", **save_options)
         os.replace(tmp, output_path)
     except Exception:
         try:
@@ -272,7 +272,7 @@ class Prep:
         crop (crop: the mask -> its cropped version) and the output's name, its original going to originals/ with the
         picture (unless replacing); otherwise it only takes the output's name if that changed. Called after the
         picture is saved and its original handled."""
-        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask
+        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
         m = mask_for(filepath)
         if not m:
             return
@@ -283,25 +283,39 @@ class Prep:
                 os.replace(m, out_mask)                  # photo.jpg -> photo_2.png: its mask takes the new name
             return
         cropped = crop(read_mask(m))
+        hard = hard_mask(m)
+        generated = recipe_mask(m)
+        if hard is not None:
+            hard = crop(hard)
         if not replace:
             d = self._originals_for(folder)
             os.makedirs(d, exist_ok=True)
             shutil.copy2(m, os.path.join(d, os.path.basename(m)))
         if os.path.normcase(m) != os.path.normcase(out_mask):
             os.remove(m)
-        atomic_png_save(cropped, out_mask)
+        if generated or hard is not None:
+            save_recipe_mask(out_mask, cropped, hard, generated=generated)
+        else:
+            atomic_png_save(cropped, out_mask)
         self.log(f"  its mask: cropped the same way -> {os.path.basename(out_mask)}\n")
 
     def crop_mask_for(self, filepath, size, face, padding, crop_path):
         """Masked training: a face close-up made from a picture with a mask gets that mask, cropped the same way."""
-        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask
+        from fizgig.dataset.masks import MASK_SUFFIX, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
         from fizgig.face_utils import crop_to_face
         m = mask_for(filepath)
         if not m:
             return
         mk = read_mask(m)
         mk = crop_to_face(mk.resize(size) if mk.size != size else mk, face, padding)
-        atomic_png_save(mk, os.path.splitext(crop_path)[0] + MASK_SUFFIX + ".png")
+        out = os.path.splitext(crop_path)[0] + MASK_SUFFIX + ".png"
+        hard = hard_mask(m)
+        if hard is not None:
+            hard = crop_to_face(hard.resize(size) if hard.size != size else hard, face, padding)
+        if recipe_mask(m) or hard is not None:
+            save_recipe_mask(out, mk, hard, generated=recipe_mask(m))
+        else:
+            atomic_png_save(mk, out)
 
     # ---- faces ----
     def select_face(self, faces, face_mode):
