@@ -81,6 +81,33 @@ def fetch_state(models_dir):
     return {"state": st["state"], "error": st["error"], "gb": round(gb, 2), "of": SIZE_GB}
 
 
+_model_digests = {}
+
+
+def _model_digest(path):
+    st = os.stat(path)
+    key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    if key not in _model_digests:
+        digest = hashlib.sha256()
+        with open(path, "rb") as model_file:
+            for chunk in iter(lambda: model_file.read(8 * 1024 * 1024), b""):
+                digest.update(chunk)
+        if len(_model_digests) >= 4:
+            _model_digests.clear()
+        _model_digests[key] = digest.hexdigest()
+    return _model_digests[key]
+
+
+class _LazySegmenter:
+    """A cached preview can be recomposed even after the GPU model has unloaded."""
+    def __init__(self, path):
+        self.path = path
+        self._fizgig_cache_key = _model_digest(path)
+
+    def masks(self, arr, prompts):
+        return segmenter(self.path).masks(arr, prompts)
+
+
 def segmenter(path, log=print):
     """The loaded model, kept a couple of minutes for the next preview or run, then freed."""
     st = os.stat(path)
@@ -96,11 +123,7 @@ def segmenter(path, log=print):
     cuda = torch.cuda.is_available()
     seg = SAM3Segmenter(path, device="cuda" if cuda else "cpu", dtype=torch.float16 if cuda else torch.float32)
     # A content digest identifies the actual weights, not merely their filename.
-    with open(path, "rb") as model_file:
-        digest = hashlib.sha256()
-        for chunk in iter(lambda: model_file.read(8 * 1024 * 1024), b""):
-            digest.update(chunk)
-        seg._fizgig_cache_key = digest.hexdigest()
+    seg._fizgig_cache_key = _model_digest(path)
     with _lock:
         _loaded.update(path=path, stamp=stamp, seg=seg, used=time.time())
     threading.Thread(target=_unload_when_idle, daemon=True).start()
@@ -247,7 +270,7 @@ def _make_folder(seg, folder, include, exclude, overwrite, subject, detector, lo
     stems = [os.path.splitext(os.path.basename(p))[0].casefold() for p in pics]
     if len(set(stems)) != len(stems):
         raise ValueError("Images with the same filename stem share a mask; rename them first.")
-    derived = bool(recipe["redact"])
+    derived = recipes.needs_derived(recipe)
     staging = None
     dest = folder
     if derived:
@@ -332,7 +355,8 @@ def preview_pictures(folder, shown=(), n=2):
 
 def preview(folder, include, exclude, path, shown=(), n=2, side=320):
     """Original public preview contract; all mask composition now goes through the recipe path."""
-    shots, fresh = preview_recipe(folder, _legacy_recipe(include, exclude), path, shown=shown, n=n, side=side)
+    shots, fresh = preview_recipe(folder, _legacy_recipe(include, exclude), path, shown=shown, n=n, side=side,
+                                  view="combined_overlay")
     return [(p["name"], p["image"], p["cover"]) for p in shots], fresh
 
 
@@ -348,16 +372,23 @@ def preview_recipe(folder, recipe, path, shown=(), names=None, n=2, side=320, vi
             if not isinstance(names, list) or not 1 <= len(names) <= n or any(p not in allowed for p in names):
                 raise ValueError("Unknown preview pictures")
             pics, fresh = [allowed[p] for p in names], None
-        return _preview_recipe(segmenter(path), pics, recipes.normalize(recipe), side, view, kind, index,
+        return _preview_recipe(_LazySegmenter(path), pics, recipes.normalize(recipe), side, view, kind, index,
                                subject, detector), fresh
     finally:
         _use.release()
 
 
+def _preview(seg, pics, include, exclude, side):
+    """Existing call boundary, backed by the weighted preview compositor."""
+    shots = _preview_recipe(seg, pics, _legacy_recipe(include, exclude), side, "combined_overlay",
+                            None, None, None, None)
+    return [(p["name"], p["image"], p["cover"]) for p in shots]
+
+
 def _preview_recipe(seg, pics, recipe, side, view, kind, index, subject, detector):
     from fizgig.dataset.prep import load_image
     out = []
-    if view not in ("combined", "raw", "weighted", "overlay", "redacted", "original"):
+    if view not in ("combined", "combined_overlay", "raw", "weighted", "overlay", "redacted", "original"):
         raise ValueError("Unknown mask preview mode")
     row = None
     if view in ("raw", "weighted", "overlay"):
