@@ -1,6 +1,9 @@
 """Dataset SAM recipes and weighted mask composition, independent of model inference."""
+import json
 import math
+import os
 import re
+import tempfile
 
 import numpy as np
 
@@ -79,7 +82,7 @@ def prompts(recipe):
 
 
 def needs_derived(recipe):
-    return bool(recipe["redact"] or any(row.get("hard") for row in recipe["exclude"]))
+    return bool(recipe["redact"])
 
 
 def layers(found, shape):
@@ -96,7 +99,7 @@ def layers(found, shape):
 
 def compose(recipe, detected, shape, subject=None):
     """Max inclusion, strongest relative exclusion, hard exclusion last. Return weights, hard and redaction maps."""
-    include = np.zeros(shape, np.float32)
+    include = np.zeros(shape, np.float32) if recipe["include"] else np.ones(shape, np.float32)
     exclude = np.zeros(shape, np.float32)
     hard = np.zeros(shape, bool)
     redact = np.zeros(shape, bool)
@@ -133,3 +136,80 @@ def redacted_pixels(img, mask, color):
     if out.shape[-1] == 4:
         out[mask, 3] = 255
     return out
+
+def recipe_path(folder):
+    if not folder or not os.path.isdir(folder):
+        raise ValueError("Choose an existing training folder first.")
+    return os.path.join(folder, FILENAME)
+
+
+def read_recipe(folder):
+    path = recipe_path(folder)
+    try:
+        with open(path, encoding="utf-8") as f:
+            return normalize(json.load(f))
+    except FileNotFoundError:
+        return None
+
+
+def write_recipe_file(path, recipe):
+    """Atomic replacement, including concurrent writers' distinct temp files."""
+    recipe = normalize(recipe)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".mask-recipe-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(recipe, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    return recipe
+
+
+def save_recipe(folder, recipe):
+    return write_recipe_file(recipe_path(folder), recipe)
+
+
+def preset_dir():
+    from fizgig.user_data import PRESETS_DIR
+    return os.path.join(PRESETS_DIR, "mask_recipes")
+
+
+def preset_path(name):
+    name = str(name or "").strip()
+    if (not name or name.startswith(".") or name.endswith(".") or len(name) > 100
+            or any(ord(c) < 32 or c in '<>:"/\\\\|?*' for c in name)
+            or name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *("COM"+str(i) for i in range(1, 10)),
+                                               *("LPT"+str(i) for i in range(1, 10))}):
+        raise ValueError("Choose a valid preset name.")
+    return os.path.join(preset_dir(), name + ".json")
+
+
+def presets():
+    try:
+        return sorted((n[:-5] for n in os.listdir(preset_dir()) if n.endswith(".json")), key=str.casefold)
+    except FileNotFoundError:
+        return []
+
+
+def load_preset(name):
+    with open(preset_path(name), encoding="utf-8") as f:
+        return normalize(json.load(f))
+
+
+def save_preset(name, recipe, overwrite=False):
+    path = preset_path(name)
+    if os.path.exists(path) and not overwrite:
+        return False
+    write_recipe_file(path, recipe)
+    return True
+
+
+def delete_preset(name):
+    try:
+        os.remove(preset_path(name))
+    except FileNotFoundError:
+        pass
