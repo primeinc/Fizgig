@@ -64,8 +64,8 @@ def run(root):
         assert all(p.is_file() and p.parent == uploads for p in paths)
         calls.append((paths, instruction))
         if '"capture_time"' in instruction:
-            i = int(re.search(r"anchor(\d)", paths[0].name).group(1))
-            time = f"2024-02-29T10:0{i}:00"
+            i = int(re.search(r"anchor(\d+)", paths[0].name).group(1))
+            time = f"2024-02-29T10:{i:02d}:00"
             text = json.dumps({"caption": f"Observed keystone {i}",
                                "capture_time": time, "timestamp_evidence": time})
         elif instruction.startswith("First two images"):
@@ -248,6 +248,70 @@ def run(root):
                     page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
                     page.wait_for_function("document.querySelector(\u0027#seqJobs video\u0027).readyState >= 2 && !document.querySelector(\u0027#seqJobs video\u0027).seeking")
                     page.screenshot(path=str(target / "sequence-result-fixture.png"))
+                # Round-trip the real exported project, including native job IDs and file paths.
+                saved = project()
+                with page.expect_download() as download_info:
+                    page.locator("#seqExport").click()
+                exported = root / "sequence-project.json"
+                download_info.value.save_as(str(exported))
+                assert json.loads(exported.read_text(encoding="utf-8")) == saved
+                page.locator("#seqNew").click()
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(0)
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(0)
+                page.locator("#seqImport").set_input_files(str(exported))
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(4)
+                expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
+                assert project()["anchors"] == saved["anchors"]
+                assert project()["prompts"] == saved["prompts"]
+                assert [j["id"] for j in project()["jobs"]] == [j["id"] for j in saved["jobs"]]
+                assert len(studio_queue.status()["items"]) == 5
+                assert len(calls) == 9
+
+                # Original use case: twenty ordered photographs, not just the four-anchor spike.
+                # The existing Qwen captioner admits at most eight images per request.
+                page.locator("#seqNew").click()
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(0)
+                large = root / "twenty"
+                large.mkdir()
+                many = []
+                for i in range(20):
+                    photo = large / f"anchor{i}.png"
+                    Image.new("RGB", (80, 96), (i * 11, 20, 100)).save(photo)
+                    originals[photo] = photo.read_bytes()
+                    many.append(photo)
+                first_call = len(calls)
+                page.locator("#seqAddAnchors").set_input_files([str(photo) for photo in many])
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(20, timeout=30000)
+                expect(page.locator("#seqEditor")).to_be_enabled()
+                before = project()
+                assert [a["name"] for a in before["anchors"]] == [photo.name for photo in many]
+                assert [a["frame"] for a in before["anchors"]] == list(range(0, 20 * 21, 21))
+                expect(page.locator("#seqUseTimes")).to_be_disabled()
+                page.locator("#seqCaptionAll").click()
+                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=45000)
+                large_project = project()
+                batch_calls = calls[first_call:]
+                assert len(batch_calls) == 42  # 20 anchors + 3 continuity windows + 19 transitions
+                assert all(1 <= len(paths) <= 8 for paths, _ in batch_calls)
+                ordered = [Path(a["path"]) for a in large_project["anchors"]]
+                assert [paths for paths, prompt in batch_calls if '"capture_time"' in prompt] == [[p] for p in ordered]
+                global_calls = [paths for paths, prompt in batch_calls if prompt == large_project["globalInstruction"]]
+                assert global_calls == [ordered[:7], ordered[6:14], ordered[13:20]]
+                motion_calls = [paths for paths, prompt in batch_calls if prompt.startswith("First two images")]
+                assert motion_calls == [ordered[i:i+2] for i in range(19)]
+                assert len(large_project["prompts"]) == 19
+                assert [a["frame"] for a in large_project["anchors"]] == [a["frame"] for a in before["anchors"]]
+                assert all(a["time"] and a["evidence"] for a in large_project["anchors"])
+                expect(page.locator("#seqUseTimes")).to_be_enabled()
+                # One missing timestamp must disable automatic spacing for the entire sequence.
+                evidence = page.locator("#seqAnchors .seq-card").nth(19).get_by_label("Visible timestamp evidence")
+                evidence.fill("")
+                evidence.press("Tab")
+                expect(page.locator("#seqUseTimes")).to_be_disabled()
+                assert len(studio_queue.status()["items"]) == 5  # analysis does not queue generation
+                assert all(Path(a["path"]).read_bytes() == originals[large / a["name"]]
+                           for a in large_project["anchors"])
+                assert not errors, errors
                 browser.close()
         finally:
             httpd.shutdown()
@@ -255,7 +319,8 @@ def run(root):
             thread.join(5)
     assert all(p.read_bytes() == data for p, data in originals.items())
     print("Real Chromium passed: native upload, drag, caption HTTP, timestamp opt-in, "
-          "three strategies, persisted queue, native MP4 playback, guide seeking and reload; GPU not run.")
+          "three strategies, persisted queue, native MP4 playback, guide seeking, reload, "
+          "JSON export/import and 20-image batching; GPU not run.")
 
 
 if __name__ == "__main__":
