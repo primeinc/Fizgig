@@ -260,37 +260,52 @@ def _render(c):
 
 
 def _cond(eng, c, width, height, frames):
-    """(keyframes, references) for the clip, as the desktop's _repair_h3_prepare_cond: under First/last frame each
-    photo's crop is a keyframe (first at frame 0, last at the final frame; a still takes the first only); under
-    Reference each is a reference. Latents are kept per slot / photo / crop / canvas."""
-    from PIL import Image
-    spec = [k for k in (c.get("keyframes") or []) if k.get("path") and os.path.isfile(k["path"])]
-    if not spec:
-        return None, None
-    ref = bool(c.get("ref_mode"))
-    out = []
+    """Encode Studio image slots or explicit Sequence Studio pixel-frame guides.
+
+    Legacy slot-only calls retain their existing behavior. Explicit indexed
+    guides are strict, and ref1/ref2 may coexist with guides in ref2va mode.
+    """
     from fizgig.utils.image import flatten
     from fizgig.utils.upright import open_upright
-    for k in spec:
+
+    raw = c.get("keyframes") or []
+    ref = bool(c.get("ref_mode"))
+    indexed = any(isinstance(k, dict) and "frame_index" in k for k in raw)
+    if indexed:
+        from fizgig.sequence import indexed_guides
+        if not getattr(eng, "supports_keyframes", False) or "last" not in getattr(eng, "keyframe_slots", ()):
+            raise ValueError("This model does not expose multi-anchor image guides.")
+        entries = indexed_guides(raw, int(frames), ref)
+    else:
+        entries = [
+            (None if ref else (0 if k.get("slot") == "first" else max(0, int(frames) - 1)), k)
+            for k in raw if k.get("path") and os.path.isfile(k["path"])
+            and not (not ref and k.get("slot") == "last" and int(frames) <= 1)
+        ]
+    keyframes, references = [], []
+    for idx, k in entries:
         slot, path = k.get("slot"), k["path"]
-        if not ref and slot == "last" and int(frames) <= 1:
-            continue
+        is_ref = idx is None
         img = flatten(open_upright(path))
         rect = k.get("rect")
-        if rect:                                 # the box placed for another W x H: its shape now, centred inside it
+        if rect:
             x0, y0, x1, y1 = (int(v) for v in rect)
-            c = _centre_crop((x1 - x0, y1 - y0), width, height)
-            rect = (x0 + c[0], y0 + c[1], x0 + c[2], y0 + c[3])
+            crop_rect = _centre_crop((x1 - x0, y1 - y0), width, height)
+            rect = (x0 + crop_rect[0], y0 + crop_rect[1], x0 + crop_rect[2], y0 + crop_rect[3])
         else:
             rect = _centre_crop(img.size, width, height)
-        key = ("ref" if ref else "kf", slot, path, os.path.getmtime(path), rect, int(width), int(height))
+        # The latent belongs to the image/crop/canvas, not its timeline index.
+        key = ("ref" if is_ref else "kf", slot, path, os.path.getmtime(path), rect, int(width), int(height))
         hit = S["kf"].get(key)
         if hit is None:
             crop = img.crop(rect)
-            hit = eng.encode_reference_image(crop, width, height) if ref else eng.encode_keyframe(crop, width, height)
+            hit = eng.encode_reference_image(crop, width, height) if is_ref else eng.encode_keyframe(crop, width, height)
             S["kf"][key] = hit
-        out.append(hit if ref else (0 if slot == "first" else max(0, int(frames) - 1), hit))
-    return (None, out or None) if ref else (out or None, None)
+        if is_ref:
+            references.append(hit)
+        else:
+            keyframes.append((idx, hit))
+    return keyframes or None, references or None
 
 
 def _centre_crop(size, width, height):

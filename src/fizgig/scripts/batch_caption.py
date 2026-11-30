@@ -227,8 +227,48 @@ def caption_file(state: CaptionState, path: str, request, job: dict) -> str:
     return captioners.with_trigger(text, job.get("trigger") or "")
 
 
+def _run_sequence_job(state: CaptionState, job: dict) -> bool:
+    """One ordered multi-image request, returned separately from dataset captions."""
+    from fizgig.sequence import write_result
+    from fizgig import captioners
+
+    seq = job["sequence"]
+    result = {"id": seq["id"], "status": "failed"}
+    stop = job.get("stop_file")
+    stopped = False
+    try:
+        if stop and os.path.exists(stop):
+            stopped = True
+        else:
+            request, why = request_for(state.desc, job)
+            if request is None:
+                raise ValueError(why)
+            paths = seq["paths"]
+            if not 1 <= len(paths) <= state.desc.frames:
+                raise ValueError("This captioner cannot analyze that many images.")
+            print("PROGRESS: 1 1", flush=True)
+            images = [picture(p) for p in paths]
+            text = captioners.finish(state.captioner.caption(images, request))
+            if not text:
+                raise ValueError("The captioner returned no text.")
+            stopped = bool(stop and os.path.exists(stop))
+            if not stopped:
+                result.update(status="done", text=text)
+                print("OK: sequence caption", flush=True)
+    except Exception as exc:
+        result["error"] = str(exc)
+        print(f"FAIL: sequence caption ({exc})", flush=True)
+    if stopped:
+        result.update(status="stopped")
+    write_result(seq["result_path"], result)
+    print("STOPPED" if stopped else "DONE", flush=True)
+    return stopped
+
+
 def _run_job(state: CaptionState, job: dict) -> bool:
     """Caption images listed in job. Returns True if stopped early."""
+    if job.get("sequence"):
+        return _run_sequence_job(state, job)
     stop_file = (job.get("stop_file") or "").strip()
     images = _load_image_list(job["list_file"])
     allowed = IMAGE_EXTENSIONS | (VIDEO_EXTENSIONS if state.include_video else set())
