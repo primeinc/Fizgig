@@ -78,7 +78,8 @@ def folder_masks(folder, image_exts):
 def mask_weight(m, floor):
     """A mask in [0, 1] -> the loss weight: never below the floor, 1 where it's white - OneTrainer's clamp, so a mask
     made there weights exactly as it did there."""
-    return m.clamp(min=float(floor), max=1.0)
+    # Negative infinity is reserved for hard-excluded latent cells. Preserve it until the family loss.
+    return m.clamp(min=float(floor), max=1.0).masked_fill(m.isneginf(), -float('inf'))
 
 
 def weights_with_side_by_sides(m, sbs, floor, masked_training):
@@ -88,7 +89,7 @@ def weights_with_side_by_sides(m, sbs, floor, masked_training):
     import torch
     fl = torch.tensor([0.0 if s else (float(floor) if masked_training else 1.0) for s in sbs],
                       device=m.device, dtype=m.dtype).view(-1, *([1] * (m.dim() - 1)))
-    return torch.maximum(m, fl).clamp(max=1.0)
+    return torch.maximum(m, fl).clamp(max=1.0).masked_fill(m.isneginf(), -float('inf'))
 
 
 MIN_COVER = 0.01        # a mask with less white than this (an all-black one) leaves nothing to train on: not used
@@ -118,6 +119,59 @@ def read_mask(path):
         return im.convert("L")
 
 
+# A generated mask is still a normal grayscale mask PNG. When it has hard exclusions, LA alpha=0 plus
+# this explicit marker reserves those pixels for zero loss even at a nonzero floor or with a prior.
+RECIPE_MARKER = "fizgig_weighted_mask"
+HARD_MARKER = "fizgig_hard_exclusion"
+
+
+def recipe_mask(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.info.get(RECIPE_MARKER) == "1"
+
+
+def hard_mask(path):
+    """Return a PIL L hard-exclusion map (white = excluded), or None for ordinary masks."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        if im.info.get(HARD_MARKER) != "1":
+            return None
+        if im.mode not in ("LA", "RGBA"):
+            raise ValueError("Hard exclusion mask has lost its alpha channel")
+        return ImageOps.invert(im.getchannel("A"))
+
+
+def save_recipe_mask(path, mask, hard=None, generated=True):
+    """Atomic PNG write; ordinary viewers see the same black/white training mask."""
+    from PIL import Image, ImageOps
+    from PIL.PngImagePlugin import PngInfo
+    from fizgig.dataset.prep import atomic_png_save
+    import numpy as np
+    if not isinstance(mask, Image.Image):
+        mask = Image.fromarray(np.rint(np.clip(mask, 0, 1) * 255).astype(np.uint8), "L")
+    mask = mask.convert("L")
+    info = PngInfo()
+    if generated:
+        info.add_text(RECIPE_MARKER, "1")
+    if hard is not None:
+        if not isinstance(hard, Image.Image):
+            hard = Image.fromarray(np.asarray(hard, dtype=np.uint8) * 255, "L")
+        hard = hard.convert("L")
+        if hard.size != mask.size:
+            hard = hard.resize(mask.size, Image.Resampling.NEAREST)
+        hard = hard.point(lambda x: 255 if x else 0)
+        if hard.getbbox():
+            mask.paste(0, mask=hard)
+            mask.putalpha(ImageOps.invert(hard))
+            info.add_text(HARD_MARKER, "1")
+    atomic_png_save(mask, str(path), pnginfo=info)
+
+
+def recipe_mask_empty(path):
+    return recipe_mask(path) and not read_mask(path).getbbox()
+
+
 def exif_rotated(image_path):
     """Does the picture carry a rotation flag (EXIF orientation other than 1)? Image Prep re-saves such a picture
     upright."""
@@ -142,7 +196,7 @@ def mask_problem(path, image_size, image_path=None):
         return "isn't the shape of its picture (cropped or rotated after the mask was made?)"
     import numpy as np
     m = np.asarray(read_mask(path).reduce(4) if min(size) >= 64 else read_mask(path), dtype=np.float32) / 255.0
-    if float(m.mean()) < MIN_COVER:
+    if not recipe_mask(path) and float(m.mean()) < MIN_COVER:
         return "is (almost) all black - it leaves nothing to train on"
     return ""
 
@@ -174,6 +228,14 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         px = resize_image_to_bucket(m, tuple(bucket_reso)).astype(np.float32) / 255.0
         out = cv2.resize(px, (int(latent_hw[1]), int(latent_hw[0])), interpolation=cv2.INTER_AREA)
         out = np.clip(out, 0.0, 1.0)
+        hard = hard_mask(path)
+        if hard is not None:
+            if hard.size != tuple(image_size):
+                hard = hard.resize(tuple(image_size), Image.Resampling.NEAREST)
+            hp = resize_image_to_bucket(hard, tuple(bucket_reso)).astype(np.float32) / 255.0
+            # Conservatively exclude a latent cell if any of its resized pixels are hard-excluded.
+            hp = cv2.resize(hp, (int(latent_hw[1]), int(latent_hw[0])), interpolation=cv2.INTER_AREA)
+            out[hp > 0] = -np.inf
     if len(_MEMO) > 4096:
         _MEMO.clear()
     _MEMO[key] = out
