@@ -780,20 +780,34 @@ function promptLines(r, wrap) {
 // the Samples tab's prompt sets (#267): saved prompts, shared by every model, loaded in place of the ones here (a
 // change goes to the run going now as any edit does, while Change the previews of the run going now is ticked)
 function promptSetsBar(r, draw) {
-  const pick = el("select", {"aria-label": "Prompt set"});
+  return namedSetsBar({
+    label: "Prompt sets:", aria: "Prompt set", placeholder: "A name for these prompts",
+    list: async () => (await api("/api/prompt_sets")).sets,
+    load: async (name) => {
+      const d = await api("/api/prompt_set", {name});
+      onValue(r, d.prompts); draw();
+      return "Loaded " + name + ": " + d.prompts.split("\n").length + " prompt(s).";
+    },
+    save: (name, overwrite) => api("/api/prompt_set/save", {name, prompts: S.values[r.key] || "", overwrite}),
+    remove: (name) => api("/api/prompt_set/delete", {name}),
+    saved: (name) => "Saved " + name + ": every model's Samples tab can load it."
+  });
+}
+
+// The same named-set picker, overwrite confirmation and delete confirmation serve mask recipes.
+function namedSetsBar(cfg) {
+  const pick = el("select", {"aria-label": cfg.aria});
   const ask = el("div"), msg = el("span", {class: "field-hint"});
   const load = el("button", {class: "btn btn-sm", text: "Load", onclick: async () => {
     try {
-      const d = await api("/api/prompt_set", {name: pick.value});
-      onValue(r, d.prompts); draw();
-      msg.textContent = `Loaded ${pick.value}: ${d.prompts.split("\n").length} prompt(s).`;
+      msg.textContent = await cfg.load(pick.value);
     } catch (e) { msg.textContent = e.message; }
   }});
   const del = el("button", {class: "btn btn-sm", text: "Delete", onclick: () => {
     const name = pick.value;
     ask.replaceChildren(el("div", {class: "field-row"}, el("span", {class: "field-hint", text: `Delete the set ${name}?`}),
       el("button", {class: "btn btn-sm btn-danger", text: "Delete", onclick: async () => {
-        try { fill((await api("/api/prompt_set/delete", {name})).sets); msg.textContent = `Deleted ${name}.`; }
+        try { fill((await cfg.remove(name)).sets); msg.textContent = `Deleted ${name}.`; }
         catch (e) { msg.textContent = e.message; }
         ask.replaceChildren();
       }}),
@@ -808,20 +822,20 @@ function promptSetsBar(r, draw) {
   pick.addEventListener("change", () => { load.disabled = del.disabled = !pick.value; ask.replaceChildren(); });
   const saveAs = el("button", {class: "btn btn-sm", text: "Save as set…", onclick: () => {
     if (ask.childNodes.length) { ask.replaceChildren(); return; }
-    const name = el("input", {type: "text", class: "w-path", placeholder: "A name for these prompts", value: pick.value});
+    const name = el("input", {type: "text", class: "w-path", placeholder: cfg.placeholder, value: pick.value});
     const note = el("span", {class: "field-hint"});
     const save = async (overwrite) => {
       const n = name.value.trim();
       if (!n) { note.textContent = "Type a name first."; return; }
       try {
-        const d = await api("/api/prompt_set/save", {name: n, prompts: S.values[r.key] || "", overwrite: !!overwrite});
+        const d = await cfg.save(n, !!overwrite);
         if (d.exists) {
           note.replaceChildren(document.createTextNode(`There's a set called ${n} already. `),
             el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => save(true)}));
           return;
         }
         fill(d.sets, n); ask.replaceChildren();
-        msg.textContent = `Saved ${n}: every model's Samples tab can load it.`;
+        msg.textContent = cfg.saved(n);
       } catch (e) { note.textContent = e.message; }
     };
     name.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
@@ -830,8 +844,8 @@ function promptSetsBar(r, draw) {
       el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => ask.replaceChildren()}), note));
     name.focus();
   }});
-  api("/api/prompt_sets").then((d) => fill(d.sets)).catch(() => fill([]));
-  return el("div", {}, el("div", {class: "field-row"}, el("span", {class: "field-label", text: "Prompt sets:"}), pick,
+  cfg.list().then((sets) => fill(sets)).catch(() => fill([]));
+  return el("div", {}, el("div", {class: "field-row"}, el("span", {class: "field-label", text: cfg.label}), pick,
     load, saveAs, del, msg), ask);
 }
 
@@ -5924,33 +5938,179 @@ const MASK_HINTS = {
   clothes: "For an outfit LoRA: the person wearing it and the background count far less.",
   not_faces: "For an outfit, a body or a style LoRA that shouldn't learn anyone's face.",
   background: "For a place or scene LoRA: the people in the pictures count far less."};
+
+const MASK_LISTS = {include: "maskSamInclude", exclude: "maskSamExclude", redact: "maskSamRedact"};
+function maskDefaultRecipe(legacy) {
+  const words = (s) => String(s || "").split(/[,\n]/).map(p => p.trim()).filter(Boolean).map(prompt => ({prompt, strength: 1}));
+  return {version: 1, method: legacy && legacy.maskSam ? "sam3.1" : "person",
+    person_kind: legacy?.maskKind || "person", subject_only: false,
+    include: legacy?.maskSamInclude != null ? words(legacy.maskSamInclude) : [{prompt: "person", strength: 1}],
+    exclude: words(legacy?.maskSamExclude), redact: [],
+    redaction: {color: "#000000", padding: 4, exclude_loss: true}};
+}
+function maskRecipeSnapshot() {
+  const r = S.prep.recipe;
+  if (!r || S.prep.maskFolder !== S.imageFolder) throw new Error("Wait for this dataset's recipe to load.");
+  const clean = (kind) => r[kind].filter(x => x.prompt.trim()).map(x => ({...x, prompt: x.prompt.trim()}));
+  return {version: 1, method: $("maskSam").checked ? "sam3.1" : "person",
+    person_kind: (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person",
+    subject_only: $("maskSubject").checked,
+    include: clean("include"), exclude: clean("exclude"), redact: clean("redact"),
+    redaction: {...r.redaction}};
+}
+function maskRecipeApply(recipe) {
+  S.prep.recipe = JSON.parse(JSON.stringify(recipe));
+  $("maskSam").checked = recipe.method === "sam3.1";
+  for (const e of document.querySelectorAll('input[name="maskKind"]')) e.checked = e.value === recipe.person_kind;
+  $("maskSubject").checked = !!recipe.subject_only;
+  $("maskRedactColor").value = recipe.redaction.color;
+  $("maskRedactPadding").value = recipe.redaction.padding;
+  $("maskRedactLoss").checked = recipe.redaction.exclude_loss;
+  S.prep.samSelected = null;
+  $("maskPreviewMode").value = "combined";
+  maskRecipeRender();
+}
+function maskRecipeRender() {
+  const recipe = S.prep.recipe;
+  if (!recipe) return;
+  for (const [kind, id] of Object.entries(MASK_LISTS)) {
+    $(id).replaceChildren(...recipe[kind].map((row, index) => {
+      const selected = S.prep.samSelected?.kind === kind && S.prep.samSelected?.index === index;
+      const prompt = el("input", {type: "text", class: "w-path mask-recipe-prompt", value: row.prompt,
+        placeholder: kind === "include" ? "e.g. person" : kind === "exclude" ? "e.g. clothing" : "e.g. necklace",
+        "aria-label": kind + " prompt " + (index + 1), onchange: (e) => {
+          row.prompt = e.target.value; maskSamSave(); maskRefreshPreview(); maskShow(S.prep.maskOpts);
+        }});
+      const eye = el("button", {class: "btn btn-sm", type: "button", text: selected ? "Hide" : "Inspect",
+        "aria-label": "Inspect " + kind + " prompt " + (index + 1), "aria-pressed": String(selected), onclick: () => {
+          S.prep.samSelected = selected ? null : {kind, index};
+          $("maskPreviewMode").value = selected ? "combined" : "raw";
+          maskRecipeRender(); maskRefreshPreview();
+        }});
+      const remove = el("button", {class: "btn btn-sm", type: "button", text: "Remove",
+        "aria-label": "Remove " + kind + " prompt " + (index + 1), onclick: () => {
+          recipe[kind].splice(index, 1);
+          S.prep.samSelected = null; $("maskPreviewMode").value = "combined";
+          maskRecipeRender(); maskSamSave(); maskRefreshPreview(); maskShow(S.prep.maskOpts);
+        }});
+      const parts = [prompt];
+      if (kind !== "redact") {
+        const value = el("span", {class: "mask-recipe-strength", text: Math.round(row.strength * 100) + "%"});
+        const range = el("input", {type: "range", min: 0, max: 100, step: 1, value: Math.round(row.strength * 100),
+          disabled: !!row.hard, "aria-label": kind + " strength " + (index + 1), oninput: (e) => {
+            row.strength = Number(e.target.value) / 100;
+            value.textContent = e.target.value + "%"; maskRefreshPreview();
+          }, onchange: maskSamSave});
+        parts.push(el("div", {class: "mask-recipe-slider"}, range, value));
+        if (kind === "exclude") parts.push(el("label", {class: "checkbox-label"},
+          el("input", {type: "checkbox", checked: !!row.hard, onchange: e => {
+            row.hard = e.target.checked;
+            if (row.hard) row.strength = 1;
+            maskRecipeRender(); maskSamSave(); maskRefreshPreview();
+          }}), "Hard"));
+      }
+      parts.push(eye, remove);
+      return el("div", {class: "mask-recipe-row"}, parts);
+    }));
+  }
+}
+function maskSamSave() {
+  let recipe;
+  try { recipe = maskRecipeSnapshot(); } catch (e) { return; }
+  const folder = S.prep.maskFolder;
+  $("maskRecipeSaved").textContent = "Saving recipe…";
+  S.prep.recipeSave = Promise.resolve(S.prep.recipeSave).catch(() => {}).then(async () => {
+    try {
+      await api("/api/masks/recipe", {folder, recipe});
+      if (S.imageFolder === folder) $("maskRecipeSaved").textContent = "Recipe saved with this dataset.";
+    } catch (e) {
+      if (S.imageFolder === folder) $("maskRecipeSaved").textContent = "Recipe not saved: " + e.message;
+    }
+  });
+}
+function maskOutput(folder) {
+  const box = $("maskRedactedOutput");
+  box.style.display = folder ? "" : "none";
+  box.replaceChildren();
+  if (folder) box.append(el("span", {class: "field-hint", text: "Redacted dataset: " + folder + " (caption before training)."}),
+    el("button", {class: "btn btn-primary", text: "Use redacted dataset", onclick: () => {
+      $("imageFolder").value = folder;
+      $("imageFolder").dispatchEvent(new Event("change"));
+      maskInfo();
+    }}));
+}
 async function maskInfo() {
-  if (!S.imageFolder) { $("maskInfo").textContent = ""; return; }
-  // the editor follows the folder, and the masks a run just made
-  if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== S.imageFolder || S.me.wantList)) {
+  const folder = S.imageFolder;
+  if (!folder) { $("maskInfo").textContent = ""; $("maskRun").disabled = true; return; }
+  if ($("maskEdit").open && S.me && !S.me.dirty && (S.me.folder !== folder || S.me.wantList)) {
     S.me.wantList = false; meOpen();
   }
-  const r = await api("/api/masks/info?folder=" + encodeURIComponent(S.imageFolder)).catch(() => null);
-  if (!r) return;
+  const r = await api("/api/masks/info?folder=" + encodeURIComponent(folder)).catch(() => null);
+  if (!r || folder !== S.imageFolder) return;
+  S.prep.maskOpts = r;
   if (!$("maskKinds").childElementCount) {
-    const sv = S.prepSaved || {};
-    $("maskSam").checked = !!sv.maskSam;
-    if (sv.maskSamInclude != null) $("maskSamInclude").value = sv.maskSamInclude;
-    if (sv.maskSamExclude != null) $("maskSamExclude").value = sv.maskSamExclude;
-    $("maskMethod").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => {
-      $("maskSam").checked = b.dataset.sam === "1"; maskSamSave(); maskShow(S.prep.maskOpts || r); }));
-    $("maskSamInclude").addEventListener("change", maskSamSave);
-    $("maskSamExclude").addEventListener("change", maskSamSave);
-    $("maskSamPreview").addEventListener("click", maskSamPreview);
-    const saved = (S.prepSaved || {}).maskKind || "person";
+    $("maskMethod").querySelectorAll("button").forEach(b => b.addEventListener("click", () => {
+      $("maskSam").checked = b.dataset.sam === "1"; maskSamSave(); maskShow(S.prep.maskOpts);
+    }));
+    $("maskSamPreview").addEventListener("click", () => maskSamPreview(true));
+    $("maskSubject").addEventListener("change", () => { maskSamSave(); maskShow(S.prep.maskOpts); maskRefreshPreview(); });
     for (const [k, label] of Object.entries(r.kinds)) {
       $("maskKinds").append(el("label", {class: "radio-label"}, el("input", {type: "radio", name: "maskKind", value: k,
-        checked: k === saved, onchange: () => { S.prepSaved = {...(S.prepSaved || {}), maskKind: k};
-          api("/api/state", {prep: S.prepSaved}).catch(() => {}); maskShow(r); }}), " " + label),
+        onchange: () => { maskSamSave(); maskShow(S.prep.maskOpts); }}), " " + label),
         el("div", {class: "field-hint radio-hint", text: MASK_HINTS[k] || ""}));
     }
+    document.querySelectorAll("[data-mask-add]").forEach(b => b.addEventListener("click", () => {
+      const k = b.dataset.maskAdd, rows = S.prep.recipe[k];
+      if (rows.length >= 64) return;
+      rows.push(k === "redact" ? {prompt: ""} : {prompt: "", strength: 1});
+      maskRecipeRender(); $(MASK_LISTS[k]).lastElementChild?.querySelector("input")?.focus();
+    }));
+    for (const id of ["maskRedactColor", "maskRedactPadding", "maskRedactLoss"]) $(id).addEventListener("change", () => {
+      const p = $("maskRedactPadding");
+      p.value = Math.min(256, Math.max(0, Math.round(Number(p.value) || 0)));
+      S.prep.recipe.redaction = {color: $("maskRedactColor").value, padding: Number(p.value), exclude_loss: $("maskRedactLoss").checked};
+      maskSamSave(); maskRefreshPreview();
+    });
+    $("maskPreviewMode").addEventListener("change", () => {
+      const mode = $("maskPreviewMode").value;
+      if (["raw", "weighted", "overlay"].includes(mode) && !S.prep.samSelected) {
+        for (const k of Object.keys(MASK_LISTS)) {
+          const index = S.prep.recipe[k].findIndex(x => x.prompt.trim());
+          if (index >= 0) { S.prep.samSelected = {kind: k, index}; break; }
+        }
+      }
+      if (mode === "combined") S.prep.samSelected = null;
+      maskRecipeRender(); maskRefreshPreview();
+    });
+    $("maskRecipePresets").append(namedSetsBar({
+      label: "Mask recipes:", aria: "Mask recipe preset", placeholder: "A name for this mask recipe",
+      list: async () => (await api("/api/masks/presets")).presets,
+      load: async name => {
+        const folder = S.imageFolder;
+        const d = await api("/api/masks/preset/load", {name});
+        if (folder !== S.imageFolder) throw new Error("Dataset changed while loading the recipe.");
+        maskRecipeApply(d.recipe); maskSamSave(); maskShow(S.prep.maskOpts); maskRefreshPreview();
+        return "Loaded " + name + " into this dataset.";
+      },
+      save: async (name, overwrite) => {
+        const d = await api("/api/masks/preset/save", {name, recipe: maskRecipeSnapshot(), overwrite});
+        return {...d, sets: d.presets};
+      },
+      remove: async name => ({sets: (await api("/api/masks/preset/delete", {name})).presets}),
+      saved: name => "Saved " + name + " for reuse in other datasets."
+    }));
   }
-  S.prep.maskOpts = r;
+  if (S.prep.maskFolder !== folder) {
+    const legacy = S.prep.maskFolder == null ? S.prepSaved : null;
+    S.prep.maskFolder = folder;
+    S.prep.samShown = []; S.prep.samNames = [];
+    $("maskSamPreviews").replaceChildren();
+    $("maskSamPrevState").textContent = "";
+    maskRecipeApply(r.recipe || maskDefaultRecipe(legacy));
+    $("maskRecipeSaved").textContent = r.recipe_error ? "Cannot read saved recipe: " + r.recipe_error :
+      r.recipe ? "Recipe loaded from this dataset." : "Unsaved dataset recipe.";
+  }
+  maskOutput(r.output_folder);
   maskShow(r);
 }
 // A model download's failure, for the hint beside its button: an expired Hugging Face login reads as itself.
@@ -5985,29 +6145,65 @@ function maskSamShow(r) {
         maskInfo(); }}), el("span", {class: "field-hint", text: f.state === "failed" ? downloadFailedText(f.error) :
         " Needed once, before the first masks."}));
   }
-  $("maskSamPreview").disabled = !on || !sam.path || !r.pictures || S.prep.running;
+  $("maskSamPreview").disabled = !on || !sam.path || !r.pictures || S.prep.running || !!S.prep.samPreviewBusy;
 }
-async function maskSamPreview() {
-  $("maskSamPrevState").textContent = "Finding them (the first time loads SAM 3.1, a few seconds) …";
+
+let maskPreviewTimer;
+function maskRefreshPreview() {
+  if (!S.prep.samNames?.length || !$("maskSam").checked) return;
+  clearTimeout(maskPreviewTimer);
+  maskPreviewTimer = setTimeout(() => maskSamPreview(false), 160);
+}
+async function maskSamPreview(next) {
+  const folder = S.imageFolder;
+  if (S.prep.samPreviewBusy) { S.prep.samPending = next ? "next" : (S.prep.samPending || "refresh"); return; }
+  if (S.prep.running || !S.prep.maskOpts?.sam?.path) return;
+  let recipe;
+  try { recipe = maskRecipeSnapshot(); } catch (e) { $("maskSamPrevState").textContent = e.message; return; }
+  if (!recipe.include.length && !recipe.exclude.length && !recipe.redact.length) {
+    $("maskSamPrevState").textContent = "Add at least one mask or redaction prompt."; return;
+  }
+  let view = $("maskPreviewMode").value, selected = S.prep.samSelected, kind, index;
+  if (["raw", "weighted", "overlay"].includes(view)) {
+    const rows = selected && S.prep.recipe[selected.kind];
+    if (!rows?.[selected.index]?.prompt.trim()) {
+      view = "combined"; $("maskPreviewMode").value = view;
+    } else {
+      kind = selected.kind;
+      index = rows.slice(0, selected.index).filter(x => x.prompt.trim()).length;
+    }
+  }
+  S.prep.samPreviewBusy = true;
   $("maskSamPreview").disabled = true;
+  $("maskSamPrevState").textContent = "Finding or recomposing masks…";
   try {
-    // two pictures not shown yet in this folder, until every one has been: then a fresh round
-    if (S.prep.samShownFor !== S.imageFolder) { S.prep.samShown = []; S.prep.samShownFor = S.imageFolder; }
-    const r = await api("/api/masks/sam_preview", {folder: S.imageFolder, include: $("maskSamInclude").value,
-      exclude: $("maskSamExclude").value, shown: S.prep.samShown});
-    S.prep.samShown = r.fresh ? r.fresh : [...S.prep.samShown, ...r.pictures.map((p) => p.name)];
-    $("maskSamPreviews").replaceChildren(...r.pictures.map((p) => el("figure", {class: "mask-sam-shot"},
-      el("img", {src: p.src, alt: p.name}),
-      el("figcaption", {text: p.cover ? `${p.name} · ${Math.round(p.cover * 100)}% masked` : `${p.name} · nothing found`}))));
-    $("maskSamPrevState").textContent = "Blue is what the LoRA learns; nothing is saved yet. Press again for two " +
-      `more (${Math.min(S.prep.samShown.length, r.of)} of ${r.of} seen).`;
-  } catch (e) { $("maskSamPrevState").textContent = e.message; }
-  $("maskSamPreview").disabled = false;
-}
-function maskSamSave() {
-  S.prepSaved = {...(S.prepSaved || {}), maskSam: $("maskSam").checked, maskSamInclude: $("maskSamInclude").value,
-    maskSamExclude: $("maskSamExclude").value};
-  api("/api/state", {prep: S.prepSaved}).catch(() => {});
+    const r = await api("/api/masks/sam_preview", {folder, recipe, view, kind, index,
+      shown: S.prep.samShown || [], names: next || !S.prep.samNames?.length ? null : S.prep.samNames});
+    if (folder !== S.imageFolder) return;
+    S.prep.samNames = r.pictures.map(p => p.name);
+    if (next) S.prep.samShown = r.fresh || [...(S.prep.samShown || []), ...S.prep.samNames];
+    $("maskSamPreviews").replaceChildren(...r.pictures.map(p => {
+      const details = el("details", {}, el("summary", {text: "Prompt diagnostics"}));
+      for (const layer of p.layers || []) details.append(el("div", {class: "field-hint", text:
+        layer.kind + ": " + layer.prompt + " — " + layer.instances + " instance(s), " +
+        (layer.cover * 100).toFixed(1) + "% area" +
+        (layer.scores.length ? ", confidence " + layer.scores.map(x => Math.round(x * 100) + "%").join(", ") : ", no match")}));
+      return el("figure", {class: "mask-sam-shot"}, el("img", {src: p.src, alt: p.name + " " + view}),
+        el("figcaption", {text: p.name + " · " + (p.cover * 100).toFixed(1) + "% mean weight" +
+          (p.hard_cover ? " · " + (p.hard_cover * 100).toFixed(1) + "% hard excluded" : "") +
+          (p.redact_cover ? " · " + (p.redact_cover * 100).toFixed(1) + "% redacted" : "") + (p.note || "")}),
+        details);
+    }));
+    $("maskSamPrevState").textContent = "Preview only. Strength changes reuse cached detections. " +
+      Math.min((S.prep.samShown || []).length, r.of) + " of " + r.of + " pictures seen.";
+  } catch (e) {
+    if (folder === S.imageFolder) $("maskSamPrevState").textContent = e.message;
+  } finally {
+    S.prep.samPreviewBusy = false;
+    if (S.prep.maskOpts) maskShow(S.prep.maskOpts);
+    const pending = S.prep.samPending; S.prep.samPending = null;
+    if (pending && S.imageFolder === folder) maskSamPreview(pending === "next");
+  }
 }
 function maskShow(r) {
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
@@ -6016,8 +6212,8 @@ function maskShow(r) {
   $("maskInfo").textContent = !r.available && !sam ? "Making masks needs an update: run update_fizgig to add its one new " +
     "package (ai-edge-litert)." : r.pictures ? `${r.with_mask} of ${r.pictures} pictures have a mask.` : "";
   const subj = $("maskSubject");
-  subj.disabled = !r.baselines || !r.faces || (!sam && (kind === "not_faces" || kind === "background"));
-  if (subj.disabled) subj.checked = false;
+  const subjectAvailable = !!r.baselines && !!r.faces && (sam || !["not_faces", "background"].includes(kind));
+  subj.disabled = !subjectAvailable && !subj.checked;
   $("maskSubjectHint").textContent = sam ? (!r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines, and keeps only what's on them." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.") :
@@ -6026,7 +6222,12 @@ function maskShow(r) {
     !r.faces ? "Needs face detection, which isn't installed here (run install_fizgig.py)." :
     r.baselines ? "Finds your subject by their face, with the Look Filter's 3 baselines; everyone else counts as background." :
     "Needs the Look Filter's 3 baselines: choose them and scan the folder (the last card on this tab), then come back.";
-  $("maskRun").disabled = (sam ? !(r.sam || {}).path : !r.available) || !r.pictures || S.prep.running;
+  const redacting = sam && !!S.prep.recipe?.redact.some(x => x.prompt.trim());
+  $("maskReplace").disabled = redacting;
+  $("maskRun").textContent = redacting ? "Create redacted dataset" : "Make masks";
+  $("maskRun").disabled = (sam ? !(r.sam || {}).path : !r.available) || !r.pictures || S.prep.running ||
+    (subj.checked && !subjectAvailable) || S.prep.maskFolder !== S.imageFolder;
+  if (subj.checked && !subjectAvailable) $("maskSamPreview").disabled = true;
 }
 // Make masks' Stop asks twice, like the training Stop: the first press turns it into "Confirm stop" for 30 s
 const MASK_STOP = {timer: null};
@@ -6050,10 +6251,10 @@ async function maskRun() {
   if (!S.imageFolder) { $("maskState").textContent = "Choose the training folder on the Start tab first."; return; }
   const kind = (document.querySelector('input[name="maskKind"]:checked') || {}).value || "person";
   try {
-    await api("/api/masks/make", {folder: S.imageFolder, kind, subject_only: $("maskSubject").checked,
-      sam: $("maskSam").checked, include: $("maskSamInclude").value, exclude: $("maskSamExclude").value,
-      overwrite: $("maskReplace").checked});
-    S.prep.masking = true;
+    const recipe = maskRecipeSnapshot();
+    await Promise.resolve(S.prep.recipeSave);
+    await api("/api/masks/make", {folder: S.imageFolder, recipe, overwrite: $("maskReplace").checked});
+    S.prep.masking = true; maskOutput("");
     $("maskLog").textContent = ""; $("maskLog").style.display = "";
     $("prepLog").textContent = ""; S.prep.logSize = 0;
     pollPrep();
@@ -6487,7 +6688,7 @@ async function pollPrep() {
         r.state === "done" ? "Done." : r.state === "failed" ? "It stopped with an error: see below." : "";
       $("maskRun").disabled = S.prep.running;
       $("maskStop").style.display = S.prep.running ? "" : "none";
-      if (!S.prep.running) maskStopReset();
+      if (!S.prep.running) { maskStopReset(); if (r.folder === S.imageFolder) maskOutput(r.output_folder); }
     }
     if (was && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
   }
