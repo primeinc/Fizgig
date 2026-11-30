@@ -71,16 +71,56 @@ def test_sequence_worker_is_ordered_and_does_not_write_training_sidecars(tmp_pat
 def test_sequence_preserves_structured_model_output(tmp_path):
     a = pic(tmp_path / "a.png", 5)
     raw = '{\n  "caption": "A  clock",\n  "capture_time": null\n}'
-    class Fake:
-        def caption(self, images, request):
-            return CaptionResult(text=raw)
+    import torch
+    from fizgig.captioners import CaptionRequest
+    from fizgig.captioners.qwen3vl import Qwen3VLCaptioner
+    from fizgig.krea2.embedder import _strip_caption_preamble
+
+    # Exercise the real Qwen wrapper and generate_caption. Stub only the
+    # tokenizer/processor and model generation, which require model weights.
+    seen = []
+    b = pic(tmp_path / "b.png", 91)
+
+    class Inputs(dict):
+        def to(self, device):
+            return self
+
+    class Processor:
+        def apply_chat_template(self, messages, **kwargs):
+            seen.append(messages[0]["content"])
+            return "prompt"
+
+        def __call__(self, *, text, images, return_tensors):
+            seen.append([im.getpixel((0, 0))[0] for im in images])
+            return Inputs(input_ids=torch.tensor([[1, 2]]))
+
+        def batch_decode(self, tokens, **kwargs):
+            assert tokens.tolist() == [[3]]
+            return [raw]
+
+    class Qwen:
+        device = "cpu"
+
+        def generate(self, **kwargs):
+            return torch.tensor([[1, 2, 3]])
+
+    cap = Qwen3VLCaptioner(get("qwen3vl"), "cpu", {})
+    cap.encoder = SimpleNamespace(_get_image_processor=Processor,
+                                  _cap_image=lambda im, mp: im, qwen=Qwen())
     ident = "c" * 32
     dest = result_path(tmp_path, ident)
-    state = SimpleNamespace(desc=get("qwen3vl"), captioner=Fake())
-    job = {"sequence": {"id": ident, "paths": [a], "result_path": str(dest)},
+    state = SimpleNamespace(desc=get("qwen3vl"), captioner=cap)
+    job = {"sequence": {"id": ident, "paths": [b, a], "result_path": str(dest)},
            "instruction": "Describe visible content."}
     assert batch_caption._run_job(state, job) is False
     assert read_result(tmp_path, ident)["text"] == raw
+    assert seen[0] == [{"type": "image"}, {"type": "image"},
+                       {"type": "text", "text": job["instruction"]}]
+    assert seen[1] == [91, 5]
+    # Normal dataset captions keep their existing normalization contract.
+    ordinary = cap.caption(Image.open(a), CaptionRequest(instruction="Describe."))
+    assert ordinary.text == _strip_caption_preamble(" ".join(raw.split()).strip())
+    assert ordinary.text != raw
 
 
 def test_result_atomic_and_missing(tmp_path):

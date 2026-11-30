@@ -247,8 +247,8 @@ def _run_sequence_job(state: CaptionState, job: dict) -> bool:
                 raise ValueError("This captioner cannot analyze that many images.")
             print("PROGRESS: 1 1", flush=True)
             images = [picture(p) for p in paths]
-            # Qwen is a sentence captioner. Preserve structured JSON/evidence exactly,
-            # rather than applying dataset-caption whitespace normalization.
+            # Preserve structured JSON/evidence at the decoder as well as the worker boundary.
+            request.preserve_raw = True
             text = str(state.captioner.caption(images, request).text or "").strip()
             if not text:
                 raise ValueError("The captioner returned no text.")
