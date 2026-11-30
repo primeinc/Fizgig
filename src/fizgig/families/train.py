@@ -1800,11 +1800,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     def dop_cond_for(batch, cond):
         """This item's conditioning with its trigger-free text, or None when the item has no DOP pass (no trigger,
-        an edit pair, sound only)."""
+        an edit pair, sound only, or a hard exclusion). DOP predicts in family-specific layouts and has no
+        spatial masking contract; skip its extra, unmasked preservation pass on such pictures."""
         keys = [str(k) for k in batch.get("item_te_paths") or []]
         if (not dop_cond or len(keys) != 1 or keys[0] not in dop_cond or any(k.startswith("latents_control_")
                                                                              for k in batch)
                 or bool(torch.as_tensor(batch.get("audio_only", False)).any())):
+            return None
+        mw = batch.get("loss_mask")
+        if torch.is_tensor(mw) and bool(mw.isneginf().any()):
             return None
         dc = dict(cond)
         for n, v in _load_dop_cond(dop_cond[keys[0]]).items():

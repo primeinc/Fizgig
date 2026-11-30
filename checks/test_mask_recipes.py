@@ -216,7 +216,6 @@ def test_all_hard_grid_has_finite_zero_loss(dtype):
 
 
 def test_real_dataset_skips_empty_and_loads_hard_mask(tmp_path, monkeypatch):
-    from safetensors.torch import save_file
     from fizgig.dataset import image_dataset as ids
     from fizgig.families.registry import get as get_family
     folder, cache = tmp_path / "data", tmp_path / "cache"
@@ -226,8 +225,13 @@ def test_real_dataset_skips_empty_and_loads_hard_mask(tmp_path, monkeypatch):
     for name in ("empty", "hard", "plain"):
         Image.new("RGB", (256, 256)).save(folder / f"{name}.png")
         (folder / f"{name}.txt").write_text("subject")
-        save_file({"latent_32x32": torch.ones(16, 32, 32)}, str(cache / f"{name}_0256x0256_{arch}.safetensors"))
-        save_file({"text_embed": torch.zeros(4, 16)}, str(cache / f"{name}_{arch}_te.safetensors"))
+        item = ids.ItemInfo(str(folder / f"{name}.png"), "subject", (256, 256), (256, 256),
+                            latent_cache_path=str(cache / f"{name}_0256x0256_{arch}.safetensors"))
+        item.text_encoder_output_cache_path = str(cache / f"{name}_{arch}_te.safetensors")
+        side = 256 // ids.LATENT_SPATIAL_FACTOR[arch]
+        ids.save_latent_cache(item, torch.ones(128, side, side))
+        ids.save_text_encoder_output_cache(item, torch.zeros(4, 16))
+        assert ids.ImageDataset.latent_cache_matches_reso(item.latent_cache_path, (256, 256), arch) is True
     masks.save_recipe_mask(folder / "empty-masklabel.png", np.zeros((256, 256), np.float32))
     hard = np.zeros((256, 256), bool)
     hard[:128] = True

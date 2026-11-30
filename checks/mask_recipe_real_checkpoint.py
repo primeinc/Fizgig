@@ -9,7 +9,6 @@ import numpy as np
 from PIL import Image
 import requests
 import torch
-from huggingface_hub import HfApi
 
 from fizgig.dataset import mask_recipe as recipes, masks, sammask
 from fizgig.utils import hf_public
@@ -37,11 +36,9 @@ def main():
         original = np.array(im.convert("RGB"))
         assert original.shape == (512, 512, 3)
 
-    info = HfApi().model_info(sammask.REPO, files_metadata=True, token=False)
-    revision = info.sha
-    assert revision and len(revision) == 40
-    entry = next(x for x in info.siblings if x.rfilename == sammask.FILE)
-    expected_digest = entry.lfs.sha256
+    # Pinned from the repository metadata retrieved by run 46499506299.
+    revision = "7bb8374780a725b4353ed31f3a9395c9742b5621"
+    expected_digest = "9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03"
     print("CHECKPOINT_SOURCE", sammask.REPO, revision, sammask.FILE, expected_digest, flush=True)
     model = hf_public.download(repo_id=sammask.REPO, filename=sammask.FILE, revision=revision,
                                local_dir=str(output / "model"), token=False)

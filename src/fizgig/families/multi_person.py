@@ -352,16 +352,29 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
     training photo next to a stranger, side at random, the caption stranger-first with the fused trigger). The
     training photo's half: see _picks. Rebuilt only when what it was built from changes."""
     from PIL import Image
+    from fizgig.dataset.masks import mask_for, recipe_mask, recipe_mask_empty, read_mask, hard_mask, save_recipe_mask
     people = strangers()
     faces = _Faces(log)
     for s in subjects:
         photos = sorted(n for n in os.listdir(s["folder"]) if n.lower().endswith(_IMG) and not is_mask_file(n))
+        # Only explicitly generated recipes change the subject-half contract. Ordinary painted masks
+        # still leave that half whole, as before. A generated empty mask excludes the entire photo.
+        generated_masks = {}
+        for n in photos:
+            m = mask_for(os.path.join(s["folder"], n))
+            if m and recipe_mask(m):
+                generated_masks[n] = m
+        photos = [n for n in photos if n not in generated_masks or not recipe_mask_empty(generated_masks[n])]
         if not photos:
-            raise ValueError(f"no photos in {s['folder']}")
+            raise ValueError(f"no eligible photos in {s['folder']}")
         stamps = []                              # a photo edited or replaced under the same name rebuilds them
         for n in photos:
             st = os.stat(os.path.join(s["folder"], n))
-            stamps.append([n, int(st.st_mtime), st.st_size])
+            stamp = [n, int(st.st_mtime), st.st_size]
+            if n in generated_masks:
+                ms = os.stat(generated_masks[n])
+                stamp += [ms.st_mtime_ns, ms.st_size]
+            stamps.append(stamp)
         sig = {"photos": stamps, "fused": s["fused"], "n": PER_SUBJECT, "seed": seed, "index": s["index"],
                "revision": REVISION, "ext": ext, "face_first": bool(face_first), "picking": 2, "masks": 1,
                "tail": TAIL}
@@ -389,16 +402,32 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
             path, desc = people[order[k % len(order)]]
             mine, center = picks[k]
             left = rng.random() < 0.5
-            a = _square(load(mine), center=center)
+            original = load(mine)
+            a = _square(original, center=center)
             b = _square(flatten(open_upright(path)))
             sheet = Image.new("RGB", (2 * PANEL, PANEL))
             sheet.paste(a if left else b, (0, 0))
             sheet.paste(b if left else a, (PANEL, 0))
-            msheet = Image.new("L", (2 * PANEL, PANEL), 255)        # the subject's half: whole
+            msheet = Image.new("L", (2 * PANEL, PANEL), 255)        # the subject's half: whole, unless generated
             msheet.paste(_stranger_mask(path), (PANEL, 0) if left else (0, 0))
             name = f"{PREFIX}{k:02d}"
             sheet.save(os.path.join(s["out"], name + ".png"))
-            msheet.save(os.path.join(s["out"], name + MASK_SUFFIX + ".png"))
+            mask_out = os.path.join(s["out"], name + MASK_SUFFIX + ".png")
+            if mine in generated_masks:
+                m, hard = read_mask(generated_masks[mine]), hard_mask(generated_masks[mine])
+                offset = (0, 0) if left else (PANEL, 0)
+                if m.size != original.size:
+                    m = m.resize(original.size)
+                msheet.paste(_square(m, center=center), offset)
+                hsheet = None
+                if hard is not None:
+                    if hard.size != original.size:
+                        hard = hard.resize(original.size, Image.Resampling.NEAREST)
+                    hsheet = Image.new("L", msheet.size, 0)
+                    hsheet.paste(_square(hard, center=center), offset)
+                save_recipe_mask(mask_out, msheet, hsheet)
+            else:
+                msheet.save(mask_out)
             me, them = ("left", "right") if left else ("right", "left")
             with open(os.path.join(s["out"], name + ext), "w", encoding="utf-8") as f:
                 f.write(f"{desc} on the {them}, and {s['fused']} on the {me}, {TAIL}")

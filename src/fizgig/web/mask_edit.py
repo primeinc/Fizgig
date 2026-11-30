@@ -69,7 +69,8 @@ def sam_click(folder, name, x, y, model_path):
 
 def save(folder, name, png_data_url):
     """Write the painted mask (a PNG data URL, white = train) as the picture's photo-masklabel.png, replacing any mask
-    it had. An all-black mask removes the file instead (the picture then trains as normal). -> {"saved"|"removed"}."""
+    it had. An all-black ordinary mask removes the file; a generated mask remains an explicit skip.
+    Existing hard exclusions survive painting. -> {"saved"|"removed"}."""
     pic = _picture(folder, name)
     raw = base64.b64decode(png_data_url.split(",", 1)[1] if "," in png_data_url else png_data_url)
     with Image.open(io.BytesIO(raw)) as im:

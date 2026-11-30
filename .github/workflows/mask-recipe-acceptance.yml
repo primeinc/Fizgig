@@ -56,8 +56,8 @@ jobs:
           python-version: "3.12"
       - name: Install CPU inference dependencies
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
-          pip install -r checks/requirements.txt
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt scipy
       - name: Real SAM 3.1 detection, weighted reuse, redacted pixels
         run: python -u checks/mask_recipe_real_checkpoint.py
       - uses: actions/upload-artifact@v4

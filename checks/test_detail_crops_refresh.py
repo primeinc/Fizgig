@@ -54,3 +54,32 @@ def test_a_picture_now_too_small_leaves_no_crop(tmp_path):
     detail_crops.make(str(tmp_path), 0.25, log=lambda t: None)
     for n in ("a.png", "a-masklabel.png", "a.txt"):
         assert not os.path.exists(os.path.join(out, n)), n
+
+
+def test_recipe_crops_preserve_weights_hard_cells_and_actual_source(tmp_path):
+    import json
+    from fizgig.dataset import masks
+    s, out = _setup(tmp_path)
+    # An archived picture may have different geometry; don't apply a newly generated mask to it.
+    originals = tmp_path / "originals"
+    originals.mkdir()
+    Image.new("RGB", (s * 4, s * 4), "magenta").save(originals / "a.png")
+    hard = np.zeros((s * 2, s * 2), bool)
+    hard[:, ::2] = True
+    mask = tmp_path / "a-masklabel.png"
+    masks.save_recipe_mask(mask, np.full(hard.shape, 0.6, np.float32), hard)
+    _later(mask)
+    detail_crops.make(str(tmp_path), 0.25, log=lambda t: None)
+    man = json.load(open(os.path.join(out, detail_crops.MANIFEST)))
+    x, y, side = man["a"]["box"]
+    actual = np.asarray(Image.open(tmp_path / "a.png"))
+    np.testing.assert_array_equal(np.asarray(Image.open(os.path.join(out, "a.png"))),
+                                  actual[y:y+side, x:x+side])
+    crop = os.path.join(out, "a-masklabel.png")
+    assert masks.recipe_mask(crop)
+    np.testing.assert_array_equal(np.asarray(masks.hard_mask(crop)) > 0, hard[y:y+side, x:x+side])
+    assert np.asarray(masks.read_mask(crop)).max() == 153
+    masks.save_recipe_mask(mask, np.zeros(hard.shape, np.float32))
+    _later(mask)
+    detail_crops.make(str(tmp_path), 0.25, log=lambda t: None)
+    assert masks.recipe_mask_empty(crop)

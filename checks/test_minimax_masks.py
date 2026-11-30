@@ -257,3 +257,25 @@ def test_a_flat_mask_changes_no_slider_step_either():
     masked = drv.training_loss(dit, lat.to(DTYPE), {"hidden_states": _TXT[0]},
                                torch.Generator().manual_seed(14), loss_mask=torch.ones(1, 1, 16, 16), **kw)[0].float()
     assert torch.allclose(plain, masked, atol=1e-5)
+
+
+def test_hard_exclusions_reach_h3_video_and_preservation_loss():
+    """The actual H3 loss path, including its crop and preservation forward, never weighs hard cells."""
+    dit = _DiT()
+    lat, noise, sigma = _step(hw=(16, 15))
+    m = torch.ones(1, 1, 16, 15)
+    m[..., 8:, :] = 0.0
+    m[..., :4, :] = -torch.inf
+    mw = mask_weight(m, 0.2)
+    p = _Prior(dit, 0.7)
+    got = compute_loss(dit, lat.to(DTYPE), _TXT, sigma=sigma, noise=noise, loss_mask=mw, prior=p)[0].float()
+    cropped = mw[..., :14]
+    base_weights = torch.where(cropped.isneginf(), 0.0, 1.0 - cropped)
+    want = _weighted(_cells(dit, lat, noise, sigma), cropped.clamp_min(0.0))
+    want += 0.7 * _weighted(_base_cells(dit, lat, noise, sigma), base_weights)
+    assert torch.isfinite(got) and p.calls == 1
+    assert torch.allclose(got, want, atol=1e-5)
+    all_hard = torch.full_like(m, -torch.inf)
+    got = compute_loss(dit, lat.to(DTYPE), _TXT, sigma=sigma, noise=noise,
+                       loss_mask=all_hard, prior=p)[0].float()
+    assert got == 0.0

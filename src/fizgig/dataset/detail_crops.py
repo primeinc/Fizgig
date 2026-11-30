@@ -24,8 +24,7 @@ DELETED = ".deleted.json"               # in DIR: the crops you deleted, {pictur
 REMOVED = "removed"                     # in a size folder: crops taken out (the Captions tab's Remove; never deleted)
 MASTERS = "detail_masters"              # Train on the crops only: the full pictures, kept here and not trained
 PICS = (".png", ".jpg", ".jpeg", ".webp", ".bmp")
-RULE = 4                                # the spot rule's version: a crop made by an older one is made again
-                                        # (4: a see-through picture's crops keep its alpha; the spot is unchanged)
+RULE = 5                                # also preserve generated weights/hard exclusions, using their own image geometry
 FLAT = 0.4                              # a spot with under 40% of the detail of the picture's busiest spot counts as flat
 
 
@@ -340,7 +339,7 @@ def make(folder, mp, log=print, ext=".txt"):
     mask crop and caption. A crop whose picture left the folder goes, with its caption. Returns the crops with no
     caption yet."""
     from PIL import Image
-    from fizgig.dataset.masks import mask_for_stem
+    from fizgig.dataset.masks import (mask_for_stem, recipe_mask, hard_mask, read_mask, save_recipe_mask)
     from fizgig.utils.image import flatten
     from fizgig.utils.upright import open_upright
     s = side(mp)
@@ -368,10 +367,13 @@ def make(folder, mp, log=print, ext=".txt"):
         stem = os.path.splitext(n)[0]
         if stem in gone:
             continue
-        src = source(folder, n)                            # its full-size original when Image Prep kept one
+        mk = mask_for_stem(picture_dir(folder, n), stem)
+        generated = bool(mk and recipe_mask(mk))
+        # A generated mask is aligned with the actual training picture, not a possibly uncropped
+        # original (which might contain excluded pixels). Preserve that geometry for derived crops.
+        src = os.path.join(picture_dir(folder, n), n) if generated else source(folder, n)
         mt = os.path.getmtime(src)
         dst = os.path.join(out, stem + ".png")
-        mk = mask_for_stem(picture_dir(folder, n), stem)
         try:
             mk_mt = os.path.getmtime(mk) if mk else None   # the mask counts too: edited, added or deleted
         except OSError:
@@ -406,13 +408,23 @@ def make(folder, mp, log=print, ext=".txt"):
             except OSError:
                 pass
         if mk:                                             # masked training: the mask cut at the same spot
-            try:
-                m = Image.open(mk)
+            mask_out = os.path.join(out, stem + "-masklabel.png")
+            if generated:
+                m, hard = read_mask(mk), hard_mask(mk)
                 if m.size != (w, h):
                     m = m.resize((w, h))
-                m.crop((x, y, x + s, y + s)).save(os.path.join(out, stem + "-masklabel.png"))
-            except Exception:
-                pass
+                if hard is not None and hard.size != (w, h):
+                    hard = hard.resize((w, h), Image.Resampling.NEAREST)
+                box = (x, y, x + s, y + s)
+                save_recipe_mask(mask_out, m.crop(box), hard.crop(box) if hard is not None else None)
+            else:
+                try:
+                    with Image.open(mk) as m:
+                        if m.size != (w, h):
+                            m = m.resize((w, h))
+                        m.crop((x, y, x + s, y + s)).save(mask_out)
+                except Exception:
+                    pass
         if man.get(stem) and man[stem].get("box") != [x, y, s]:   # a new crop: its old caption no longer fits
             try:
                 os.remove(os.path.join(out, stem + ext))

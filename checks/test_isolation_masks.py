@@ -104,3 +104,38 @@ def test_side_by_sides_weigh_at_floor_zero_whatever_the_setting():
     assert off[1].min() == 1.0                            # masked training off: the other picture whole
     on = weights_with_side_by_sides(m, [True, False], 0.1, masked_training=True)
     assert on[0].min() == 0.0 and abs(float(on[1].min()) - 0.1) < 1e-6   # on: the other at the run's floor
+
+
+def test_generated_subject_masks_survive_composites_and_empty_photos_are_omitted(tmp_path, monkeypatch):
+    from fizgig.dataset import masks
+    people = _strangers(tmp_path)
+    monkeypatch.setattr(mp, "strangers", lambda: people)
+    monkeypatch.setattr(mp._Faces, "center", lambda self, im: None)
+    folder, out = tmp_path / "subject", tmp_path / "out"
+    folder.mkdir()
+    Image.new("RGB", (600, 800), "blue").save(folder / "keep.png")
+    Image.new("RGB", (600, 800), "red").save(folder / "skip.png")
+    masks.save_recipe_mask(folder / "skip-masklabel.png", np.zeros((800, 600), np.float32))
+    hard = np.zeros((800, 600), bool)
+    hard[:, :300] = True
+    masks.save_recipe_mask(folder / "keep-masklabel.png", np.full(hard.shape, 0.5, np.float32), hard)
+    subjects = [{"folder": str(folder), "fused": "zwxagirl", "out": str(out), "index": 1}]
+    mp.build(subjects, log=lambda t: None)
+    for k in range(mp.PER_SUBJECT):
+        stem = out / f"{mp.PREFIX}{k:02d}"
+        cap = stem.with_suffix(".txt").read_text()
+        mine = slice(0, mp.PANEL) if "on the right, and" in cap else slice(mp.PANEL, None)
+        m = str(stem) + "-masklabel.png"
+        assert masks.recipe_mask(m)
+        h = np.asarray(masks.hard_mask(m))[:, mine]
+        assert h[:, :mp.PANEL//2 - 8].min() == 255 and h[:, mp.PANEL//2 + 8:].max() == 0
+        assert np.asarray(masks.read_mask(m))[:, mine][:, mp.PANEL//2 + 8:].max() == 128
+        assert np.asarray(Image.open(stem.with_suffix(".png")))[:, mine, 2].min() == 255
+    # Rebuild when the recipe mask changes, even though the source photo doesn't.
+    masks.save_recipe_mask(folder / "keep-masklabel.png", np.full(hard.shape, 0.25, np.float32), hard)
+    mp.build(subjects, log=lambda t: None)
+    for k in range(mp.PER_SUBJECT):
+        stem = out / f"{mp.PREFIX}{k:02d}"
+        cap = stem.with_suffix(".txt").read_text()
+        mine = slice(0, mp.PANEL) if "on the right, and" in cap else slice(mp.PANEL, None)
+        assert np.asarray(masks.read_mask(str(stem) + "-masklabel.png"))[:, mine][:, mp.PANEL//2+8:].max() == 64
