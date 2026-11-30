@@ -228,3 +228,125 @@ def test_render_event_persists_worker_metrics(tmp_path, monkeypatch):
     row = studio_queue.status()["items"][0]
     assert row["status"] == "done" and row["metrics"] == metrics and row["paths"] == ["/out/a.mp4"]
     assert json.loads((tmp_path / "queue.json").read_text())[0]["metrics"] == metrics
+
+
+@pytest.mark.parametrize("pieces", [False, True])
+def test_native_queue_reaches_h3_sampler_with_ordered_guides(tmp_path, monkeypatch, pieces):
+    """Actual queue, Studio dispatch, H3 clip contract and continuation.
+
+    Replace only the GPU primitives and final video encoding. Distinct scalar
+    latents identify source images so a misrouted guide cannot pass the test.
+    """
+    from pathlib import Path
+
+    import torch
+
+    from fizgig.minimax import continuation as co
+    from fizgig.minimax.model import latent_frames_for_pixels, pixel_frames_for_latent
+    from fizgig.repair_studio.h3_engine import H3RepairEngine
+    from fizgig.scripts import studio_worker
+    from fizgig.web import studio, studio_queue
+
+    indices = [0, 22, 57, 123]
+    paths = [pic(tmp_path / f"anchor{i}.png", i + 1) for i in range(4)]
+    prompt = "First action.\n0.917s: Second action.\n2.375s: Third action."
+    load = {"family": "minimax", "primary": "", "canvas": [32, 32, 73 if pieces else 124, 16, 0]}
+    state = {"seed": 42, "prompt": prompt, "blocks": {}, "preview_width": 32, "preview_height": 32,
+             "primary_scale": .75, "donor_scale": 1}
+    extra = {"video": {"frames": 124, "width": 32, "height": 32, "steps": 6, "turbo": 0,
+                       "sound": False, "pieces": pieces, "piece": 73 if pieces else 0},
+             "panes": "tweaked", "ref_mode": False,
+             "keyframes": [{"path": p, "frame_index": i} for p, i in zip(paths, indices)]}
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "queue.json"))
+    monkeypatch.setattr(studio_queue, "_q", {"items": [], "paused": False, "reason": "",
+                                             "waiting": "", "job": "", "loaded": True})
+    monkeypatch.setattr(studio_queue, "_hooks", {"busy": None, "load": None})
+    monkeypatch.setattr(studio, "_S", {**studio._S, "state": "ready", "rendering": False,
+                                         "proc": object(), "gens": {}, "pending": None,
+                                         "load_key": json.dumps(load, sort_keys=True)})
+    monkeypatch.setattr(studio, "OUT_DIR", str(tmp_path / "worker"))
+    commands = []
+    monkeypatch.setattr(studio, "_send", commands.append)
+
+    item = studio_queue.add(load, {"state": state, "extra": extra}, "sequence")
+    studio_queue._tick()
+    assert studio_queue.status()["items"][0]["status"] == "rendering"
+    assert len(commands) == 1
+    command = commands[0]
+    assert command["state"] == state and command["keyframes"] == extra["keyframes"]
+    assert command["video"] == extra["video"] and command["panes"] == "tweaked"
+
+    eng = H3RepairEngine()
+    eng.primary_network = object()  # native blank-primary sentinel; no weights loaded
+    eng.int8_attention = False
+    monkeypatch.setattr(eng, "block_ids", lambda: [], raising=False)
+    calls = []
+
+    def encode(image, width, height):
+        return torch.full((1, 24, 1, 2, 2), float(image.getpixel((0, 0))[0]))
+
+    def sample(st, **kw):
+        calls.append({"frames": kw["frames"], "prompt": st.prompt, "seed": st.seed,
+                      "scale": st.primary_scale,
+                      "guides": [(i, int(t.flatten()[0])) for i, t in (st.keyframes or [])],
+                      "continued": "model" in kw})
+        return torch.zeros(1, 24, latent_frames_for_pixels(kw["frames"]), 2, 2), None
+
+    def decode(latent):
+        return [Image.new("RGB", (32, 32), (30, 40, 50))
+                for _ in range(pixel_frames_for_latent(latent.shape[2]))]
+
+    monkeypatch.setattr(eng, "encode_keyframe", encode)
+    monkeypatch.setattr(eng, "render_latent", sample)
+    monkeypatch.setattr(eng, "decode_clip_frames", decode)
+    monkeypatch.setattr(studio_worker, "S", {"engine": eng, "desc": SimpleNamespace(
+        video_workbench=True, clip_spec=None), "render": None, "kf": {}})
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    written = []
+
+    def encode_fixture(clip, png, mp4, fps, rate):
+        assert len(clip["frames"]) == 124 and fps == 24
+        clip["middle"].save(png)
+        Path(mp4).write_bytes(b"CPU test fixture: not generated video")
+        written.append(mp4)
+        return mp4
+
+    monkeypatch.setattr(studio_worker, "_write_clip", encode_fixture)
+    monkeypatch.setattr(studio, "on_job_end", studio_queue.job_ended)
+    monkeypatch.setattr(studio, "autosave", lambda gen: list(written[:1]))
+    events = []
+
+    def emit(**ev):
+        events.append(ev)
+        studio._event(ev)
+
+    monkeypatch.setattr(studio_worker, "emit", emit)
+    studio_worker._render(command)
+    assert not [e for e in events if e.get("ev") == "error"], events
+    row = studio_queue.status()["items"][0]
+    assert row["status"] == "done" and row["paths"]
+    assert row["metrics"]["render_seconds"] >= 0
+    assert all(c["scale"] == .75 for c in calls)
+    if not pieces:
+        assert calls == [{"frames": 124, "prompt": prompt, "seed": 42, "scale": .75,
+                          "guides": [(i, n + 1) for n, i in enumerate(indices)],
+                          "continued": False}]
+        assert "continuation" not in row["metrics"]
+    else:
+        lengths = co.piece_lengths(124, 73)
+        starts = [0] + co.joins(lengths)
+        prompts = co.piece_prompts(prompt, lengths)
+        main = [c for c in calls if c["frames"] > 5]
+        assert [c["frames"] for c in main] == lengths
+        assert [c["prompt"] for c in main] == prompts
+        assert main[0]["guides"] == [(0, 1), (22, 2), (57, 3)]
+        assert main[-1]["guides"] == [(123 - (starts[-1] - co._frames_of(co.CTX)), 4)]
+        assert all(c["continued"] for c in main[1:])
+        assert row["metrics"]["continuation"] == [
+            {"first_new_frame": first, "native_frames": n, "prompt": text}
+            for first, n, text in zip(starts, lengths, prompts)]

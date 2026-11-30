@@ -40,3 +40,6 @@ the worker, not queue wait, model load, or final output copying. Peak counters
 are reset after guide encoding in the native clip renderer; they do not
 include transient model-load/guide-encoding peaks or other processes' VRAM.
 Compare the same model, resolution, seed and strategy when evaluating them.
+
+
+Results show the native continuation piece schedule, including the prompt actually selected for each piece. Short transition prompts can be skipped by the native piece-midpoint selection; use pairwise mode when each transition must receive its own independent prompt. Completed previews remain mounted when other queue jobs update. For cancellation of the active render, use the native Studio button and its Cancel control; this is a shared queue.
