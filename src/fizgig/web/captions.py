@@ -241,7 +241,10 @@ def instruction_tasks(prefs):
 
 def change_instruction_preset(prefs, body):
     """Validate a named save/update/delete. Return (preference changes, reply); no write on a confirmation request."""
-    name = str(body.get("name") or "").strip()
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise ValueError("Type a name for this instruction.")
+    name = name.strip()
     if not name or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name):
         raise ValueError("Use a name of 1 to 100 characters without control characters.")
     if name.casefold().startswith(SAVED_INSTRUCTION_PREFIX):
@@ -255,7 +258,7 @@ def change_instruction_preset(prefs, body):
         key = SAVED_INSTRUCTION_PREFIX + existing
         refs = sorted(n for n, p in presets.items() if n != existing and isinstance(p, dict)
                       and p.get("exhaustive_override") == key)
-        if refs and not body.get("clear_references"):
+        if refs and body.get("clear_references") is not True:
             return {}, {"references": refs}
         del presets[existing]
         for n in refs:
@@ -280,10 +283,19 @@ def change_instruction_preset(prefs, body):
     key = SAVED_INSTRUCTION_PREFIX + name
     if target and (target == key or target not in {t["key"] for t in instruction_tasks(prefs)}):
         raise ValueError("Choose a different existing instruction for the Exhaustive detail override.")
-    if existing is not None and action == "save_preset" and not body.get("overwrite"):
+    if existing is not None and action == "save_preset" and body.get("overwrite") is not True:
         return {}, {"exists": True}
     presets[name] = {"instruction": instruction, "exhaustive_override": target}
     return {"caption_instruction_presets": presets}, {"ok": True, "key": key}
+
+
+def recaption_selection(caption_state):
+    """Only a named instruction adds a run-specific association; ordinary tasks keep their old behavior."""
+    state = caption_state if isinstance(caption_state, dict) else {}
+    task = state.get("task")
+    if isinstance(task, str) and task.startswith(SAVED_INSTRUCTION_PREFIX):
+        return {"task": task, "concept": str(state.get("concept") or "")}
+    return {"task": ""}
 
 
 def recaption_overrides(prefs, selected_task):

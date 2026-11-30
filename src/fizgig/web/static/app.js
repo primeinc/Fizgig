@@ -2015,7 +2015,9 @@ const saveStateSoonInner = debounce(() => { S.saveWaiting = false; saveState(); 
 const saveStateSoon = () => { S.saveWaiting = true; saveStateSoonInner(); };
 
 // ---- the run -----------------------------------------------------------------------------------------------
-const runBody = () => ({family: S.family, values: S.values, image_folder: S.imageFolder});
+const runBody = () => ({family: S.family, values: {...S.values,
+  __caption_instruction: ctxKind() === "queue" || ctxKind() === "run"
+    ? (S.values.__caption_instruction || {task: ""}) : capTrainingSelection()}, image_folder: S.imageFolder});
 
 function showProblems(list, okText) {
   const box = $("problems"), bad = (list || []).length;
@@ -2919,6 +2921,7 @@ async function ctxLoad(s, exact) {
   const kept = Object.fromEntries(Object.entries(s.values || {}).filter(([, v]) => v != null));
   S.values = exact ? {...(s.values || {})} : {...S.values, ...kept};
   if (!exact && !("FAMILY_TURBO_STRENGTH" in kept)) delete S.values.__turbo_live;
+  if (!("__caption_instruction" in kept)) delete S.values.__caption_instruction;
   if (s.image_folder !== undefined && s.image_folder !== S.imageFolder) {
     $("imageFolder").value = s.image_folder || ""; S.imageFolder = s.image_folder || "";
     await loadTrigger(); lookForget();
@@ -2969,7 +2972,7 @@ async function ctxSwitch(to) {
       if (S.saveWaiting) { S.saveWaiting = false; saveState(); }        // your setup as it is now, kept
       // ...and your Captions tab as it is now (a queued caption job puts its own settings there)
       S.draft = {family: S.family, values: {...S.values}, image_folder: S.imageFolder, all: {...S.all},
-        cap: capSettings(), addLine: $("capAddLine").checked};
+        cap: S.cap.opts ? capSettings() : (S.capSaved || {}), addLine: $("capAddLine").checked};
       api("/api/state", {captions: S.draft.cap}).catch(() => {});
     }
     const mine = S.draft ? {cap: S.draft.cap, addLine: S.draft.addLine} : null;
@@ -10093,10 +10096,25 @@ function capSettings() {
     threshold: $("capThreshold").value, leaveOut: $("capLeaveOut").value, underscores: $("capUnderscores").checked,
     frames: $("capFrames").value, extras: (S.capSaved || {}).extras || {}};
 }
-// a queued caption job on show (the pill): its settings change here, in memory only, until Save to queue
-const saveCapSoon = debounce(() => { S.capSaved = capSettings(); if (!S.capViewing) api("/api/state", {captions: S.capSaved}).catch(() => {}); }, 600);
-// the Captions tab as it stands, for a queued caption job (shown again when the pill switches to it)
-const capUi = () => ({...capSettings(), addLine: $("capAddLine").checked});
+// Capture the active selection at the run boundary, even before the debounced UI state write has completed.
+function capTrainingSelection() {
+  const c = (S.capViewing ? (S.draft || {}).cap : S.cap.opts ? capSettings() : S.capSaved) || {};
+  return String(c.task || "").startsWith("saved:") ? {task: c.task, concept: c.concept || ""} : {task: ""};
+}
+
+// Queued caption edits stay in memory. Capture the settings now, not after a later job has been opened.
+const saveCapState = debounce((settings) => api("/api/state", {captions: settings}).catch(() => {}), 600);
+function saveCapSoon() {
+  S.capSaved = capSettings();
+  if (!S.capViewing) saveCapState(S.capSaved);
+}
+// The queue keeps both the composed instruction and the named template, so concept/extra edits use its own copy.
+const capUi = () => {
+  const snapshot = capJobInstruction(), t = qwenOn() && qwenTask();
+  const template = snapshot ? snapshot.template : t && t.saved ? t.instruction : undefined;
+  return {...capSettings(), addLine: $("capAddLine").checked,
+    ...(typeof template === "string" ? {instruction_template: template} : {})};
+};
 
 // the pill on a queued caption job: its folder and its Captions tab settings on show (your own are kept aside)
 async function capJobShow(item) {
@@ -10105,7 +10123,7 @@ async function capJobShow(item) {
     leaveOut: b.leave_out, underscores: b.underscores, overwrite: b.overwrite, addLine: b.add_line};
   S.capViewing = true;
   S.cap.jobInstruction = typeof b.instruction === "string" && String(b.task || "").startsWith("saved:")
-    ? {task: b.task, model: b.model, instruction: b.instruction} : null;
+    ? {task: b.task, model: b.model, instruction: b.instruction, template: ui.instruction_template} : null;
   if ((item.image_folder || "") !== S.imageFolder) {
     $("imageFolder").value = item.image_folder || ""; S.imageFolder = item.image_folder || "";
     await loadTrigger(); lookForget();
@@ -10114,7 +10132,10 @@ async function capJobShow(item) {
   await loadCaptionOptions();
   $("capTrigger").value = b.trigger !== undefined ? b.trigger : (ui.trigger || "");
   capAddLineSet(!!(ui.addLine !== undefined ? ui.addLine : b.add_line));
-  capSentShow();
+  const snapshot = capJobInstruction();
+  if (snapshot && typeof snapshot.template === "string") snapshot.composedAtOpen = capCompose(snapshot.template);
+  capConceptShow();
+  capOwnRows();
 }
 
 // leaving a caption job: your own Captions tab settings back (the folder came back with your setup)
@@ -10178,13 +10199,21 @@ function capOwnText() {
 }
 
 // what the captioner is told: Fizgig's task instruction (or its own caption type at the chosen length), then the ticks
+function capCompose(template) {
+  const base = template.split("{concept}").join($("capConcept").value.trim() || "the same concept");
+  return [base, capExtrasText()].filter(Boolean).join(" ");
+}
+
 function capInstruction() {
   const snapshot = capJobInstruction();
-  if (snapshot) return snapshot.instruction;
+  if (snapshot) {
+    if (typeof snapshot.template !== "string") return snapshot.instruction;
+    const composed = capCompose(snapshot.template);
+    return composed === snapshot.composedAtOpen ? snapshot.instruction : composed;
+  }
   const t = qwenOn() && qwenTask(), ty = capType();
-  const base = ty ? capTypeText(ty, $("capLength").value)
-    : t ? t.instruction.split("{concept}").join($("capConcept").value.trim() || "the same concept") : "";
-  return [base, capExtrasText()].filter(Boolean).join(" ");
+  if (ty) return [capTypeText(ty, $("capLength").value), capExtrasText()].filter(Boolean).join(" ");
+  return capCompose(t ? t.instruction : "");
 }
 
 function capSentShow() {                         // the line under the ticks: exactly what will be sent
@@ -10292,6 +10321,16 @@ function capOwnRows() {                          // Length with the captioner's 
   $("capExtrasBox").style.display = on && (d.prompt_extras || []).length ? "" : "none";
   // its own types aren't edited in place: Edit instructions copies one into Custom... to change it
   $("capEditInstr").textContent = capType() ? "Edit as Custom…" : "Edit instructions…";
+  const snapshot = capJobInstruction(), frozen = snapshot && typeof snapshot.template !== "string";
+  $("capQueuedInstructionHint").style.display = snapshot ? "" : "none";
+  $("capQueuedInstructionHint").textContent = frozen
+    ? "This queued job has its saved instruction. Select a different task to change its text."
+    : "Using this job's queued copy of the instruction. Choose another task to replace it.";
+  $("capEditInstr").disabled = !!snapshot;
+  $("capConcept").disabled = !!frozen;
+  $("capExtraOwn").disabled = !!frozen;
+  for (let i = 0; i < (d.prompt_extras || []).length; i++)
+    if ($("capExtra" + i)) $("capExtra" + i).disabled = !!frozen;
   capSentShow();
 }
 
@@ -10329,8 +10368,9 @@ function fillTasks(want) {
 
 // the Concept task's box: shown with it (or with any instruction that uses {concept})
 function capConceptShow() {
-  const t = qwenOn() && qwenTask();
-  const on = !!t && t.instruction.includes("{concept}") && $("capTask").closest(".field-row").style.display !== "none";
+  const snapshot = capJobInstruction(), t = qwenOn() && qwenTask();
+  const template = snapshot ? snapshot.template : t && t.instruction;
+  const on = typeof template === "string" && template.includes("{concept}") && $("capTask").closest(".field-row").style.display !== "none";
   for (const id of ["capConceptRow", "capConceptHint"]) $(id).style.display = on ? "" : "none";
 }
 
@@ -10345,7 +10385,8 @@ function onCapTask() {
     $("capTokens").value = /^\d+$/.test(l) ? Number(l) * 2 + 40 : CAP_LENGTH_TOKENS[l] || 300;
   } else if (t && !t.saved) $("capTokens").value = t.tokens;     // each Qwen task suggests its own length
   $("capEditInstr").disabled = !!capJobInstruction();
-  if ($("capInstrBox").style.display !== "none") openInstr();
+  if (capJobInstruction()) $("capInstrBox").style.display = "none";
+  else if ($("capInstrBox").style.display !== "none") openInstr();
   saveCapSoon();
 }
 
@@ -10386,7 +10427,10 @@ async function capInstructionSaved(key, message, reopen = true) {
   capConceptShow();
   capSentShow();
   S.capSaved = capSettings();
-  if (!S.capViewing) await api("/api/state", {captions: S.capSaved});
+  if (!S.capViewing) {
+    try { await api("/api/state", {captions: S.capSaved}); }
+    catch (e) { $("capInstrStatus").textContent = message + " Could not save the selection: " + e.message; return; }
+  }
   $("capInstrStatus").textContent = message;
 }
 
@@ -10978,7 +11022,15 @@ function wireCaptions() {
   $("capModel").addEventListener("change", () => { S.cap.jobInstruction = null; fillTasks(); onCapTask(); capKindRows(); });
   $("capPerPage").addEventListener("change", () => {
     CAP_PAGE = Number($("capPerPage").value) || 12; S.cap.page = 0; renderCaptions(); saveCapSoon(); });
-  $("capTask").addEventListener("change", () => { S.cap.jobInstruction = null; onCapTask(); });
+  $("capTask").addEventListener("change", () => {
+    const snapshot = S.cap.jobInstruction;
+    S.cap.jobInstruction = null;
+    if (snapshot && !S.cap.opts.instruction_tasks.some(t => capTaskValue(t) === snapshot.task)) {
+      const stale = [...$("capTask").options].find(o => o.value === snapshot.task);
+      if (stale) stale.remove();
+    }
+    onCapTask();
+  });
   $("capConcept").addEventListener("input", saveCapSoon);
   // Add as another line: not remembered (left on, a later Caption All would add lines nobody asked for); while it's
   // on, Overwrite has no say

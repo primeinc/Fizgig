@@ -105,3 +105,47 @@ def test_override_reaches_existing_trainer_command(tmp_path):
     assert cmd[cmd.index("--recaption_instruction") + 1] == CAPTION_TASKS["training"][1]
     cmd = command({**v, "RECAPTION_SECOND": CAPTION_TASKS["object_exhaustive"][0]})
     assert cmd[cmd.index("--recaption_instruction_detailed") + 1] == CAPTION_TASKS["object_exhaustive"][1]
+
+
+def test_capture_selection_is_opt_in_and_keeps_concept():
+    assert captions.recaption_selection({"task": "Training caption (person or character)", "concept": "x"}) == {"task": ""}
+    assert captions.recaption_selection({"task": "saved:Scar", "concept": "scar"}) == {"task": "saved:Scar", "concept": "scar"}
+    assert captions.recaption_selection(None) == {"task": ""}
+
+
+def test_server_plan_uses_submitted_selection_not_global_state(tmp_path, monkeypatch):
+    """Exercise the actual server planner, not an already-resolved override handed to launch.plan."""
+    from fizgig.web import server
+    from fizgig.families import form
+    from fizgig.families.registry import get
+
+    desc = get("zimage")
+    models = {}
+    for mf in desc.model_files:
+        f = tmp_path / f"{mf.pref_key}.safetensors"
+        f.write_bytes(b"0")
+        models[mf.pref_key] = str(f)
+    cap = tmp_path / "qwen.safetensors"
+    cap.write_bytes(b"0")
+    prefs, _ = save({"caption_qwen_instructions": {"exhaustive": "Global detail"}}, "Detail", "Details of {concept}")
+    prefs, _ = save(prefs, "Scar", "Main", "saved:Detail")
+    prefs, _ = save(prefs, "Other", "Other main")
+    monkeypatch.setattr(server, "load_prefs", lambda: {**prefs, **models, "krea2_text_encoder": str(cap)})
+    monkeypatch.setattr(server, "load_state", lambda: {"captions": {"task": "saved:Other", "concept": "WRONG"}})
+    monkeypatch.setattr(server, "DATASET_DIR", str(tmp_path))
+    v = {**form.DEFAULTS, "LORA_NAME": "t", "LORA_OUTPUT_DIR": str(tmp_path / "out"),
+         "KREA2_AUTO_RECAPTION": True,
+         "__caption_instruction": {"task": "saved:Scar", "concept": "scar"}}
+    def command(values):
+        _, _, plan = server._plan("zimage", values, "", models=models)
+        return next(s.cmd for s in plan.stages if s.name == "Training")
+    def detailed(cmd):
+        return cmd[cmd.index("--recaption_instruction_detailed") + 1]
+    assert detailed(command(v)) == "Details of scar"
+    assert detailed(command({**v, "__caption_instruction": {"task": ""}})) == "Global detail"
+    assert detailed(command({**v, "RECAPTION_SECOND": CAPTION_TASKS["object_exhaustive"][0]})) == CAPTION_TASKS["object_exhaustive"][1]
+    assert "--recaption_instruction_detailed" not in command({**v, "KREA2_AUTO_RECAPTION": False})
+    assert server._capture_caption_selection(v)["__caption_instruction"] == v["__caption_instruction"]
+    assert server._capture_caption_selection({}, previous=v)["__caption_instruction"] == v["__caption_instruction"]
+    assert server._capture_caption_selection({}, previous={})["__caption_instruction"] == {"task": ""}
+    assert server._capture_caption_selection({})["__caption_instruction"]["task"] == "saved:Other"
