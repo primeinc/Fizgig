@@ -225,6 +225,14 @@ def _render(c):
                     # The clip path resets CUDA peak counters after encoding guides.
                     # Wall time includes conditioning, inference, decode and file encoding.
                     metrics = {"render_seconds": round(time.perf_counter() - started, 3)}
+                    if eng.clip_pieces:
+                        from fizgig.minimax import continuation as co
+                        lengths = co.piece_lengths(st.preview_frames, eng.clip_piece_frames)
+                        if len(lengths) > 1:
+                            metrics["continuation"] = [
+                                {"first_new_frame": first, "native_frames": n, "prompt": prompt}
+                                for first, n, prompt in zip([0] + co.joins(lengths), lengths,
+                                                            co.piece_prompts(st.prompt, lengths))]
                     if torch.cuda.is_available():
                         metrics.update(peak_allocated_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
                                        peak_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3))

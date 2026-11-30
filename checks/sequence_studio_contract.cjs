@@ -10,6 +10,9 @@ async function run(source) {
       hidden:!!attrs.hidden,textContent:attrs.text||"",classList:{toggle(){},contains(){return true;}},
       append(...xs){this.children.push(...xs.flat(Infinity).filter(x=>x!=null));},
       replaceChildren(...xs){this.children=[];this.append(...xs);},
+      replaceChild(n,old){const i=this.children.indexOf(old);if(i<0)throw Error("Missing child");this.children[i]=n;return old;},
+      insertBefore(n,before){const i=this.children.indexOf(n);if(i>=0)this.children.splice(i,1);const at=before===null?this.children.length:this.children.indexOf(before);if(at<0)throw Error("Missing insert target");this.children.splice(at,0,n);},
+      removeChild(n){const i=this.children.indexOf(n);if(i<0)throw Error("Missing removal target");this.children.splice(i,1);},
       addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
       removeEventListener(k,fn){this.handlers[k]=(this.handlers[k]||[]).filter(f=>f!==fn);},
       setPointerCapture(){},getBoundingClientRect(){return {left:0,width:123};},
@@ -55,10 +58,10 @@ async function run(source) {
     check(opts.single===1,"Use existing single-file upload");
     uploads.push({opts,file});progress(file.size);return {ok:true,data:{path:"/uploads/"+file.name}};
   }
-  const win={};
+  const win={};let nativeTab="";
   const timer=(fn,ms)=>{if(ms===1000)Promise.resolve().then(fn);return 1;};
-  new Function("window","$","el","api","uploadResumable","tidyName","TOKEN","localStorage","confirm","setTimeout","clearTimeout",source)
-    (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{});
+  new Function("window","$","el","api","uploadResumable","tidyName","TOKEN","localStorage","confirm","setTimeout","clearTimeout","showTab",source)
+    (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{},tab=>nativeTab=tab);
   const ui=win.FizgigSequenceStudio,C=ui.contract;
   ui.wire();await ui.open();
   const idle=async()=>{for(let i=0;i<500;i++){await Promise.resolve();if(!$("seqEditor").disabled)return;}throw Error("UI did not settle");};
@@ -116,6 +119,10 @@ async function run(source) {
   check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("clip.mp4")),"Saved clip preview uses native output endpoint");
   eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
   check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
+  const video=walk($("seqJobs")).find(n=>n.tag==="video");
+  queued[1].status="rendering";await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  check(walk($("seqJobs")).includes(video),"Other job status must not replace an existing video node");
+  await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");
   return checks;
 }
 

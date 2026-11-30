@@ -93,7 +93,7 @@
     const prompt=p.override.trim()||compiledPrompt(p,g);
     return [job(p.mode==="continuation"?"Multi-anchor continuation":"Multi-anchor window",prompt,p.anchors,p.anchors.map(a=>a.frame),p.frames,p.mode==="continuation",p.frames)];
   }
-  let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="";
+  let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="",pollEpoch=0;
   const g=()=>L&&L.clip||{offset:5,step:17,fps:24};
   const say=(text,bad=false)=>{const n=$("seqStatus");n.textContent=text;n.classList.toggle("bad",bad);};
   const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(p));}catch(e){say("Browser storage failed; export JSON.",true);}};
@@ -149,7 +149,7 @@
         setting("Width","width","number",{min:256,step:32}),setting("Height","height","number",{min:256,step:32}),setting("Steps","steps","number",{min:1,max:40}),
         setting("Turbo","turbo","number",{min:0,max:1.5,step:.05}),setting("Seed (0=random)","seed","number",{min:0}),setting("Optional LoRA path on server","lora"),
         setting("LoRA strength","scale","number",{min:0,max:2,step:.05}),setting("Continuation piece frames","piece","number",{min:56,step:g().step}),field("Sound",sound));
-      $("seqModeHelp").textContent=p.mode==="pairwise"?"Independent native clips, separate prompts; not assembled or retimed.":p.mode==="window"?"One shared text embedding. Timed descriptions are textual, not frame-scoped attention.":"Timed prompts selected per continuation piece, not exact frame spans.";
+      $("seqModeHelp").textContent=p.mode==="pairwise"?"Independent native clips, separate prompts; not assembled or retimed.":p.mode==="window"?"One shared text embedding. Timed descriptions are textual, not frame-scoped attention.":"Timed prompts selected per continuation piece, not exact frame spans. Short transitions may be skipped; the result reports the actual piece schedule.";
       $("seqRefHelp").textContent=L.references[p.checkpoint]?"Experimental mixed ref2va/temporal guides; GPU validation needed.":"References inform VLM prompts, not H3 guides, with the first/last checkpoint.";
     }
     drawJobs();
@@ -209,9 +209,15 @@
     }catch(e){say(e.message,true);}finally{lock(false);draw();poll();}
   }
   function drawJobs(){
-    const box=$("seqJobs"),stamp=JSON.stringify(p.jobs);if(box.dataset.stamp===stamp)return;box.dataset.stamp=stamp;
-    box.replaceChildren(...p.jobs.slice().reverse().map(j=>{
-      const c=el("article",{class:"seq-card"},el("strong",{text:j.label+" · "+j.status}),
+    const box=$("seqJobs"),stamp=JSON.stringify(p.jobs);if(box.dataset.stamp===stamp)return;
+    // Keep unchanged video elements mounted while another render changes status.
+    const old=new Map(Array.from(box.children,n=>[n.dataset.jobId,n]));
+    const ordered=p.jobs.slice().reverse();
+    for(const [i,j] of ordered.entries()){
+      const sig=JSON.stringify(j),previous=old.get(j.id);old.delete(j.id);
+      let c=previous;
+      if(!previous||previous.dataset.stamp!==sig){
+      c=el("article",{class:"seq-card"},el("strong",{text:j.label+" · "+j.status}),
         el("span",{class:"seq-note",text:j.frames+" native frames; requested "+j.requested+"; seed "+j.seed+"; guides "+j.indices.join(", ")}));
       if(j.metrics){
         const m=j.metrics, values=[];
@@ -219,26 +225,34 @@
         if(Number.isFinite(m.peak_allocated_gib))values.push("Peak allocated "+m.peak_allocated_gib.toFixed(2)+" GiB");
         if(Number.isFinite(m.peak_reserved_gib))values.push("Peak reserved "+m.peak_reserved_gib.toFixed(2)+" GiB");
         if(values.length)c.append(el("span",{class:"seq-note",text:values.join(" · ")}));
+        if(Array.isArray(m.continuation))c.append(el("details",{},el("summary",{text:"Actual native continuation piece prompts"}),el("pre",{text:JSON.stringify(m.continuation,null,2)})));
       }
       if(j.error)c.append(el("span",{class:"bad",text:j.error}));
       for(const path of j.paths){const href="/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
         if(/\.mp4$/i.test(path))c.append(el("video",{controls:true,preload:"metadata",src:href}));c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
       if(j.status==="waiting")c.append(btn("Remove job",async()=>{try{await api("/api/studio/queue/remove",{id:j.id});j.status="removed";save();poll();}catch(e){say(e.message,true);}}));
-      c.append(el("details",{},el("summary",{text:"Exact render request"}),el("pre",{text:JSON.stringify(j.request,null,2)})));return c;
-    }));
+      c.append(el("details",{},el("summary",{text:"Exact render request"}),el("pre",{text:JSON.stringify(j.request,null,2)})));
+      c.dataset.jobId=j.id;c.dataset.stamp=sig;
+      if(previous)box.replaceChild(c,previous);
+      }
+      if(box.children[i]!==c)box.insertBefore(c,box.children[i]||null);
+    }
+    for(const n of old.values())box.removeChild(n);
+    box.dataset.stamp=stamp;
   }
   async function poll(){
-    clearTimeout(timer);if(!$("tab-sequence").classList.contains("active"))return;
-    try{const q=await api("/api/studio/queue");let changed=false;
+    clearTimeout(timer);const epoch=++pollEpoch,current=p;if(!$("tab-sequence").classList.contains("active"))return;
+    const stale=()=>epoch!==pollEpoch||current!==p||!$("tab-sequence").classList.contains("active");
+    try{const q=await api("/api/studio/queue");if(stale())return;let changed=false;
       for(const j of p.jobs){const live=q.items.find(x=>x.id===j.id);
         if(live){const v={status:live.status,paths:live.paths||[],error:live.error||"",metrics:live.metrics||null};if(j.status!==v.status||j.error!==v.error||JSON.stringify(j.paths)!==JSON.stringify(v.paths)||JSON.stringify(j.metrics)!==JSON.stringify(v.metrics)){Object.assign(j,v);changed=true;}}
         else if(["waiting","loading","swapping","rendering"].includes(j.status)){j.status="unavailable";j.error="Job no longer appears in queue.";changed=true;}}
       if(changed)save();drawJobs();$("seqQueueStatus").textContent=q.paused?"Paused: "+q.reason:q.waiting||(q.job?"Studio queue active.":"Studio queue idle.");
-      const st=await api("/api/studio/status");
+      const st=await api("/api/studio/status");if(stale())return;
       $("seqDiagnostic").textContent=[st.status||st.state||"",Array.isArray(st.progress)?("Progress "+st.progress.join("/")):"",...(st.log||[])].filter(Boolean).join("\n");
       $("seqResume").disabled=!q.paused;$("seqPause").disabled=q.paused||!q.left;
-    }catch(e){$("seqQueueStatus").textContent=e.message;}
-    if($("tab-sequence").classList.contains("active"))timer=setTimeout(poll,1500);
+    }catch(e){if(stale())return;$("seqQueueStatus").textContent=e.message;}
+    if(!stale())timer=setTimeout(poll,1500);
   }
   async function open(){
     if(!wired)wire();
@@ -265,6 +279,7 @@
     on("seqCancel","click",async()=>{cancelled=true;if(captionID)try{const r=await api("/api/captions/sequence/cancel",{id:captionID});say(r.ok?"Stopping caption.":(r.reason||"Caption no longer active."));}catch(e){say(e.message,true);}});
     on("seqUseTimes","click",()=>{const f=suggest(p);if(f&&confirm("Apply reviewed timestamps as relative spacing within current endpoint frames?")){p.anchors.forEach((a,i)=>a.frame=f[i]);save();draw();}});
     on("seqCompose","click",()=>{p.override=compiledPrompt(p,g());save();draw();});on("seqRender","click",()=>submit());
+    on("seqNativeStudio","click",()=>showTab("studio"));
     on("seqPause","click",async()=>{try{await api("/api/studio/queue/pause",{reason:"Paused in Sequence Studio."});poll();}catch(e){say(e.message,true);}});
     on("seqResume","click",async()=>{try{await api("/api/studio/queue/resume",{});poll();}catch(e){say(e.message,true);}});
     on("seqExport","click",()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(p,null,2)],{type:"application/json"}));el("a",{href:url,download:"sequence-project.json"}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
