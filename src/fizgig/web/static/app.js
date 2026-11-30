@@ -10104,6 +10104,8 @@ async function capJobShow(item) {
   const ui = b.ui || {model: b.model, task: b.task, tokens: b.max_tokens, threshold: b.threshold,
     leaveOut: b.leave_out, underscores: b.underscores, overwrite: b.overwrite, addLine: b.add_line};
   S.capViewing = true;
+  S.cap.jobInstruction = typeof b.instruction === "string" && String(b.task || "").startsWith("saved:")
+    ? {task: b.task, model: b.model, instruction: b.instruction} : null;
   if ((item.image_folder || "") !== S.imageFolder) {
     $("imageFolder").value = item.image_folder || ""; S.imageFolder = item.image_folder || "";
     await loadTrigger(); lookForget();
@@ -10118,6 +10120,7 @@ async function capJobShow(item) {
 // leaving a caption job: your own Captions tab settings back (the folder came back with your setup)
 async function capMineBack(mine) {
   S.capViewing = false;
+  S.cap.jobInstruction = null;
   if (mine && mine.cap) S.capSaved = mine.cap;
   await loadCaptionOptions();
   if (mine && mine.addLine !== undefined) capAddLineSet(mine.addLine);
@@ -10142,7 +10145,12 @@ function capJobButtons() {
 // the chosen captioner's description (fizgig/captioners/registry.py), and whether it follows an instruction
 const capDesc = () => ((S.cap.opts && S.cap.opts.captioners) || []).find((c) => c.label === $("capModel").value);
 const qwenOn = () => !!(capDesc() || {}).instruction;
-const qwenTask = () => (S.cap.opts.instruction_tasks || []).find((t) => t.label === $("capTask").value);
+const capTaskValue = (t) => t.saved ? t.key : t.label;
+const qwenTask = () => (S.cap.opts.instruction_tasks || []).find((t) => capTaskValue(t) === $("capTask").value);
+const capJobInstruction = () => {
+  const j = S.cap.jobInstruction;
+  return j && j.task === $("capTask").value && j.model === $("capModel").value ? j : null;
+};
 // the chosen captioner's own caption type (JoyCaption's Straightforward...), when one is picked in the task menu
 const capType = () => ((capDesc() || {}).prompt_types || []).find((t) => t[0] === $("capTask").value);
 
@@ -10171,6 +10179,8 @@ function capOwnText() {
 
 // what the captioner is told: Fizgig's task instruction (or its own caption type at the chosen length), then the ticks
 function capInstruction() {
+  const snapshot = capJobInstruction();
+  if (snapshot) return snapshot.instruction;
   const t = qwenOn() && qwenTask(), ty = capType();
   const base = ty ? capTypeText(ty, $("capLength").value)
     : t ? t.instruction.split("{concept}").join($("capConcept").value.trim() || "the same concept") : "";
@@ -10289,8 +10299,20 @@ function fillTasks(want) {
   const o = S.cap.opts, task = $("capTask");
   task.innerHTML = "";
   const d = capDesc() || {tasks: [], default_task: ""};
-  const labels = qwenOn() ? o.instruction_tasks.map((t) => t.label) : d.tasks;
-  for (const l of labels) task.append(el("option", {value: l, text: l}));
+  const instructionTasks = qwenOn() ? o.instruction_tasks : [];
+  const labels = qwenOn() ? instructionTasks.map(capTaskValue) : d.tasks;
+  for (const l of qwenOn() ? instructionTasks.filter((t) => !t.saved).map(capTaskValue) : labels)
+    task.append(el("option", {value: l, text: l}));
+  const saved = instructionTasks.filter((t) => t.saved);
+  if (saved.length) {
+    const group = el("optgroup", {label: "Saved instructions"});
+    for (const t of saved) group.append(el("option", {value: t.key, text: t.label}));
+    task.append(group);
+  }
+  if (qwenOn() && S.cap.jobInstruction && want === S.cap.jobInstruction.task && !labels.includes(want)) {
+    labels.push(want);
+    task.append(el("option", {value: want, text: want.slice("saved:".length) + " (queued instruction)"}));
+  }
   const own = (d.prompt_types || []).map((t) => t[0]);       // the captioner's own types, under a divider
   if (own.length) {
     const g = el("optgroup", {label: `${d.label}'s own`});
@@ -10300,6 +10322,7 @@ function fillTasks(want) {
   task.value = labels.concat(own).includes(want) ? want : (qwenOn() ? o.default_instruction_task : d.default_task);
   capExtrasFill();
   $("capEditInstr").style.display = qwenOn() ? "" : "none";
+  $("capEditInstr").disabled = !!capJobInstruction();
   $("capTaskHint").style.display = qwenOn() && $("capTask").closest(".field-row").style.display !== "none" ? "" : "none";
   $("capInstrBox").style.display = "none";
 }
@@ -10320,7 +10343,8 @@ function onCapTask() {
   if (ty) {                                        // its own type: room for the length asked for
     const l = $("capLength").value;
     $("capTokens").value = /^\d+$/.test(l) ? Number(l) * 2 + 40 : CAP_LENGTH_TOKENS[l] || 300;
-  } else if (t) $("capTokens").value = t.tokens;     // each Qwen task suggests its own length
+  } else if (t && !t.saved) $("capTokens").value = t.tokens;     // each Qwen task suggests its own length
+  $("capEditInstr").disabled = !!capJobInstruction();
   if ($("capInstrBox").style.display !== "none") openInstr();
   saveCapSoon();
 }
@@ -10330,6 +10354,15 @@ function openInstr() {
   if (!t) return;
   $("capInstrBox").style.display = "";
   $("capInstr").value = t.instruction;
+  $("capPresetAsk").replaceChildren();
+  $("capInstrReset").style.display = t.saved ? "none" : "";
+  $("capInstrDelete").style.display = t.saved ? "" : "none";
+  $("capOverrideRow").style.display = t.saved ? "" : "none";
+  const pick = $("capExhaustiveOverride");
+  pick.replaceChildren(el("option", {value: "", text: "None (use Exhaustive detail)"}));
+  for (const other of S.cap.opts.instruction_tasks)
+    if (!t.saved || other.key !== t.key) pick.append(el("option", {value: other.key, text: other.label}));
+  pick.value = t.exhaustive_override || "";
   // every captioner that follows instructions (Qwen3-VL, JoyCaption) is told the same text for a task: name the one
   // picked. With extra options (JoyCaption) this is only the first part of what it's told - say so, and where the rest is
   const d = capDesc() || {}, who = d.label || "The captioner";
@@ -10338,21 +10371,88 @@ function openInstr() {
     "is told. Your own sentences and the ticked options below are added after it; the \"It's told\" line under them " +
     "shows the whole text." :
     `What ${who} is told for "${t.label}"` + (t.edited ? " (edited)" : " (as shipped)") + ".";
-  $("capInstrHint").textContent = parts + " Saved here, for every captioner that follows instructions. Auto-recaption " +
-    "(always Qwen3-VL) uses it too when the Training tab's First try / Second try picks this task (by default " +
-    "Training caption first, then Exhaustive detail).";
+  $("capInstrHint").textContent = t.saved
+    ? "A saved instruction, for every captioner that follows instructions. Its optional Exhaustive detail override applies when this task is selected for captioning and a training run uses Exhaustive detail (person or character)."
+    : parts + " Saved here, for every captioner that follows instructions. Auto-recaption " +
+      "(always Qwen3-VL) uses it too when the Training tab's First try / Second try picks this task (by default " +
+      "Training caption first, then Exhaustive detail).";
   $("capInstrStatus").textContent = "";
+}
+
+async function capInstructionSaved(key, message, reopen = true) {
+  S.capSaved = {...capSettings(), task: key};
+  await loadCaptionOptions();
+  if (reopen) openInstr();
+  capConceptShow();
+  capSentShow();
+  S.capSaved = capSettings();
+  if (!S.capViewing) await api("/api/state", {captions: S.capSaved});
+  $("capInstrStatus").textContent = message;
 }
 
 async function saveInstr(text) {
   const t = qwenTask();
-  await api("/api/captions/instruction", {key: t.key, text});
-  const keep = $("capTask").value;
-  await loadCaptionOptions();
-  $("capTask").value = keep;
-  openInstr();
-  capSentShow();                                   // the "It's told" line follows the saved text
-  $("capInstrStatus").textContent = "Saved.";
+  if (!t) return;
+  try {
+    const body = t.saved ? {action: "update_preset", name: t.label, text,
+      exhaustive_override: $("capExhaustiveOverride").value} : {key: t.key, text};
+    const r = await api("/api/captions/instruction", body);
+    if (r.error) throw new Error(r.error);
+    await capInstructionSaved(capTaskValue(t), "Saved.");
+  } catch (e) { $("capInstrStatus").textContent = e.message; }
+}
+
+function capInstructionSaveAs() {
+  const t = qwenTask(), ask = $("capPresetAsk");
+  if (!t) return;
+  $("capOverrideRow").style.display = "";
+  const name = el("input", {type: "text", class: "w-path", placeholder: "A name for this instruction"});
+  const note = el("span", {class: "field-hint"});
+  const save = async (overwrite) => {
+    const n = name.value.trim();
+    if (!n) { note.textContent = "Type a name first."; return; }
+    try {
+      const r = await api("/api/captions/instruction", {action: "save_preset", name: n,
+        text: $("capInstr").value, exhaustive_override: $("capExhaustiveOverride").value, overwrite});
+      if (r.error) throw new Error(r.error);
+      if (r.exists) {
+        note.replaceChildren(document.createTextNode(`There's an instruction called ${n} already. `),
+          el("button", {class: "btn btn-sm btn-danger", text: "Replace it", onclick: () => save(true)}));
+        return;
+      }
+      await capInstructionSaved(r.key, "Saved.");
+    } catch (e) { note.textContent = e.message; }
+  };
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter") save(false); });
+  ask.replaceChildren(el("div", {class: "field-row"}, name,
+    el("button", {class: "btn btn-primary", text: "Save", onclick: () => save(false)}),
+    el("button", {class: "btn", text: "Cancel", onclick: () => {
+      ask.replaceChildren(); $("capOverrideRow").style.display = t.saved ? "" : "none";
+    }}), note));
+  name.focus();
+}
+
+function capInstructionDelete() {
+  const t = qwenTask(), ask = $("capPresetAsk"), msg = $("capInstrStatus");
+  if (!t || !t.saved) return;
+  const remove = async (clearReferences) => {
+    try {
+      const r = await api("/api/captions/instruction", {action: "delete_preset", name: t.label,
+        clear_references: clearReferences});
+      if (r.error) throw new Error(r.error);
+      if (r.references) {
+        confirm(`Used as an override by ${r.references.join(", ")}. Delete and clear these overrides?`, true);
+        return;
+      }
+      ask.replaceChildren();
+      await capInstructionSaved(S.cap.opts.default_instruction_task, `Deleted ${t.label}.`);
+    } catch (e) { msg.textContent = e.message; }
+  };
+  const confirm = (question, clearReferences) => ask.replaceChildren(el("div", {class: "field-row"},
+    el("span", {class: "field-hint", text: question}),
+    el("button", {class: "btn btn-sm btn-danger", text: "Delete", onclick: () => remove(clearReferences)}),
+    el("button", {class: "btn btn-sm", text: "Cancel", onclick: () => ask.replaceChildren()})));
+  confirm(`Delete the saved instruction ${t.label}?`, false);
 }
 
 const capExt = () => {                    // Training > Other Options > Caption Extension (.txt unless set)
@@ -10875,10 +10975,10 @@ function wireCaptions() {
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
     syncInputs(["DATASET_CAPTION_EXT"]); saveStateSoon(); loadCaptions();
   });
-  $("capModel").addEventListener("change", () => { fillTasks(); onCapTask(); capKindRows(); });
+  $("capModel").addEventListener("change", () => { S.cap.jobInstruction = null; fillTasks(); onCapTask(); capKindRows(); });
   $("capPerPage").addEventListener("change", () => {
     CAP_PAGE = Number($("capPerPage").value) || 12; S.cap.page = 0; renderCaptions(); saveCapSoon(); });
-  $("capTask").addEventListener("change", onCapTask);
+  $("capTask").addEventListener("change", () => { S.cap.jobInstruction = null; onCapTask(); });
   $("capConcept").addEventListener("input", saveCapSoon);
   // Add as another line: not remembered (left on, a later Caption All would add lines nobody asked for); while it's
   // on, Overwrite has no say
@@ -10920,6 +11020,8 @@ function wireCaptions() {
   $("capConcept").addEventListener("input", capSentShow);
   $("capInstrSave").addEventListener("click", () => saveInstr($("capInstr").value));
   $("capInstrReset").addEventListener("click", () => saveInstr(""));
+  $("capInstrSaveAs").addEventListener("click", capInstructionSaveAs);
+  $("capInstrDelete").addEventListener("click", capInstructionDelete);
   $("capAll").addEventListener("click", () => capRun("/api/captions/ai", capJobBody()));
   $("capQueue").addEventListener("click", async () => {      // this caption job, in the queue (to-do #14)
     const c = S.ctx || {}, job = c.kind === "capjob";       // a queued caption job on show: saved back in its place

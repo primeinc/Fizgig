@@ -1207,7 +1207,10 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
     captioner = captioner_for(prefs)
+    caption_state = load_state().get("captions") or {}
     raw_ovr = prefs.get("caption_qwen_instructions")
+    if values.get("KREA2_AUTO_RECAPTION") and desc.loss_watch:
+        raw_ovr = captions.recaption_overrides(prefs, caption_state.get("task"))
     inputs = form.inputs(
         desc, values, models={**{k: pref_path(prefs, k) for k in form.model_keys(desc)}, **(models or {})},
         python=sys.executable,
@@ -1216,7 +1219,7 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         inference_int8=str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
         captioner=captioner if captioner and os.path.isfile(captioner) else "",
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
-        caption_concept=str((load_state().get("captions") or {}).get("concept") or ""),
+        caption_concept=str(caption_state.get("concept") or ""),
         send_only_swap=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
     # auto-recaption's trigger word per folder: a sub-folder's or another subject's own (the Captions tab's for it, else
     # the word its captions open with), never the training folder's
@@ -5619,10 +5622,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/captions/unload":
                 return self.json({"ok": captions.unload()})
             if path == "/api/captions/instruction":
-                ovr = captions.instruction_override(load_prefs(), str(b.get("key") or "custom"),
-                                                    str(b.get("text") or ""))
-                update_prefs({"caption_qwen_instructions": ovr})
-                return self.json({"ok": True})
+                # Read, validate and write under one lock: two simultaneous saves must not lose each other's changes.
+                with _lock:
+                    p = load_prefs()
+                    if b.get("action"):
+                        changes, reply = captions.change_instruction_preset(p, b)
+                    else:
+                        key = str(b.get("key") or "custom")
+                        changes = {"caption_qwen_instructions": captions.instruction_override(p, key, str(b.get("text") or ""))}
+                        reply = {"ok": True}
+                    if changes:
+                        p.update(changes)
+                        _write_json(PREFS_FILE, p)
+                return self.json(reply)
             if path == "/api/royale/render":
                 from fizgig.web import royale
                 fams = {d.key: d for d in royale.families()}
