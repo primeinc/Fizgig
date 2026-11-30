@@ -193,7 +193,12 @@ def requires_masked_training(path):
             generated = im.info.get(RECIPE_MARKER) == "1"
     except OSError:
         return False  # ordinary unreadable masks retain the existing invalid-mask report
-    return hard or (generated and not read_mask(path).getbbox())
+    if hard:
+        return True
+    try:
+        return generated and not read_mask(path).getbbox()
+    except OSError:
+        return generated  # a corrupt generated mask cannot quietly become unmasked training
 
 
 def strict_mask_paths(folders, image_exts):
@@ -400,7 +405,7 @@ _REPORTS = {}
 def folder_report(folders, image_exts):
     """Masked training's readout for the training folder(s): {"with": pictures that have a mask, "total": pictures,
     "bad": ["photo-masklabel.png: why", ...] (masks that won't be used)}. Kept until a folder or a mask changes."""
-    out = {"with": 0, "total": 0, "bad": []}
+    out = {"with": 0, "total": 0, "bad": [], "skipped": 0, "strict_bad": []}
     exts = {e.lower() for e in image_exts}
     for folder in folders:
         if not folder or not os.path.isdir(folder):
@@ -414,7 +419,7 @@ def folder_report(folders, image_exts):
         except OSError:                               # a file went while the folder was read: the next look gets it
             continue
         if key not in _REPORTS:
-            bad = []
+            bad, skipped, strict_bad = [], 0, []
             for n, m in found.items():
                 if not m:
                     continue
@@ -427,12 +432,22 @@ def folder_report(folders, image_exts):
                 except Exception:
                     why = "its picture can't be read"
                 if why:
-                    bad.append(f"{os.path.basename(m)}: {why}")
+                    message = f"{os.path.basename(m)}: {why}"
+                    bad.append(message)
+                    try:
+                        if recipe_mask(m) or requires_masked_training(m):
+                            strict_bad.append(message)
+                    except OSError:
+                        pass
+                elif recipe_mask_empty(m):
+                    skipped += 1
             if len(_REPORTS) > 64:
                 _REPORTS.clear()
-            _REPORTS[key] = (sum(1 for m in found.values() if m) - len(bad), sorted(bad))
-        good, bad = _REPORTS[key]
+            _REPORTS[key] = (sum(1 for m in found.values() if m) - len(bad), sorted(bad), skipped, sorted(strict_bad))
+        good, bad, skipped, strict_bad = _REPORTS[key]
         out["with"] += good
         out["total"] += len(pics)
         out["bad"] += bad
+        out["skipped"] += skipped
+        out["strict_bad"] += strict_bad
     return out

@@ -120,9 +120,18 @@ def main():
                 set_strength("include", 60)
                 add("exclude", "coat")
                 set_strength("exclude", 50)
-                result = preview()
-                assert pixel(result, 2, 2) == 153 and pixel(result, 2, 20) == 76
+                # Inspect works even before the first combined preview.
+                with page.expect_response(lambda r: r.url.endswith("/api/masks/sam_preview")) as raw:
+                    page.get_by_role("button", name="Inspect exclude prompt 1").click()
+                assert raw.value.ok and pixel(raw.value.json(), 2, 20) == 255
                 count = len(fake.calls)
+                with page.expect_response(lambda r: r.url.endswith("/api/masks/sam_preview")) as combined:
+                    page.locator("#maskPreviewMode").select_option("combined")
+                result = combined.value.json()
+                assert pixel(result, 2, 2) == 153 and pixel(result, 2, 20) == 76
+                with page.expect_response(lambda r: r.url.endswith("/api/masks/sam_preview")) as overlay:
+                    page.locator("#maskPreviewMode").select_option("combined_overlay")
+                assert overlay.value.ok and len(pixel(overlay.value.json(), 2, 2)) == 3
                 with page.expect_response(lambda r: r.url.endswith("/api/masks/sam_preview")) as raw:
                     page.get_by_role("button", name="Inspect exclude prompt 1").click()
                 assert raw.value.ok and pixel(raw.value.json(), 2, 20) == 255
@@ -134,6 +143,30 @@ def main():
                 assert updated.value.ok and pixel(updated.value.json(), 2, 20) == 64
                 assert len(fake.calls) == count, fake.calls
                 cases.append("weighted preview and inspection reuse detections")
+
+                hard = page.get_by_role("checkbox", name="Hard exclude 1")
+                with page.expect_response(lambda r: r.url.endswith("/api/masks/recipe")) as saved:
+                    hard.check()
+                assert saved.value.ok
+                expect(page.get_by_role("slider", name="exclude strength 1")).to_be_disabled()
+                expect(page.get_by_role("slider", name="exclude strength 1")).to_have_value("100")
+                expect(page.locator("#maskSamPrevState")).to_contain_text("Preview only")
+                with page.expect_response(lambda r: r.url.endswith("/api/masks/sam_preview")) as combined:
+                    page.locator("#maskPreviewMode").select_option("combined")
+                assert combined.value.ok and pixel(combined.value.json(), 2, 20) == 0
+                assert combined.value.json()["pictures"][0]["hard_cover"] == 0.25
+                page.locator("#maskRun").click()
+                expect(page.locator("#maskState")).to_have_text("Done.", timeout=30000)
+                expect(page.locator("#maskInfo")).to_contain_text("2 of 2 pictures have a mask.", timeout=30000)
+                for i in range(2):
+                    saved_mask = a / f"p{i}-masklabel.png"
+                    assert masks.requires_masked_training(saved_mask)
+                    assert masks.hard_mask(saved_mask).getpixel((2, 20)) == 255
+                    assert masks.read_mask(saved_mask).getpixel((2, 2)) == 153
+                assert len(fake.calls) == count
+                hard.uncheck()
+                set_strength("exclude", 25)
+                cases.append("hard exclusion preview and normal mask generation")
 
                 presets = page.locator("#maskRecipePresets")
                 presets.get_by_role("button", name="Save as set…").click()
@@ -151,6 +184,13 @@ def main():
                 choose(b)
                 expect(page.locator("#maskSamBox")).to_be_hidden()
                 assert R.read_recipe(b) is None
+                presets.get_by_role("combobox").select_option("Identity")
+                presets.get_by_role("button", name="Load", exact=True).click()
+                expect(page.get_by_role("slider", name="include strength 1")).to_have_value("60")
+                set_strength("include", 90)
+                assert R.read_recipe(b)["include"][0]["strength"] == .9
+                assert R.read_recipe(a)["include"][0]["strength"] == .6
+                assert R.load_preset("Identity")["include"][0]["strength"] == .6
                 choose(a)
                 expect(page.get_by_role("slider", name="include strength 1")).to_have_value("60")
                 expect(page.get_by_role("slider", name="exclude strength 1")).to_have_value("25")

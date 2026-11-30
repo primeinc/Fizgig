@@ -66,3 +66,18 @@ def test_photos_in_a_training_sub_folder_count(tmp_path):
     assert not any(MASK_MSG in p for p in launch.start_problems(desc, inp))
     desc, v, inp, hidden = _run(tmp_path, d)                                  # sub-folders not trained: clips only
     assert "masks" in hidden and not launch.masked_on(desc, inp)
+
+
+def test_all_explicitly_excluded_photos_refuse_start_unless_other_media_train(tmp_path):
+    import numpy as np
+    from fizgig.dataset import masks
+    d = tmp_path / "empty"
+    d.mkdir()
+    Image.new("RGB", (64, 64)).save(d / "p.png")
+    (d / "p.txt").write_text("zwxem a photo")
+    masks.save_recipe_mask(d / "p-masklabel.png", np.zeros((64, 64), np.float32))
+    desc, v, inp, hidden = _run(tmp_path, d)
+    assert any("All training pictures are explicitly excluded" in p for p in launch.start_problems(desc, inp))
+    _clips(d)
+    desc, v, inp, hidden = _run(tmp_path, d)
+    assert not any("All training pictures are explicitly excluded" in p for p in launch.start_problems(desc, inp))

@@ -439,9 +439,9 @@
                 <div class="field-hint" id="maskMethodHint"></div>
                 <div class="mask-sam-state" id="maskSamState" style="display:none"></div>
                 <div class="mask-step">2. What the masks show</div>
+                <div id="maskRecipePresets"></div>
+                <div class="field-hint" id="maskRecipeSaved" aria-live="polite"></div>
                 <div id="maskSamBox" style="display:none">
-                  <div id="maskRecipePresets"></div>
-                  <div class="field-hint" id="maskRecipeSaved" aria-live="polite"></div>
                   <div class="mask-recipe-group">
                     <span class="field-label">Mask these</span>
                     <div id="maskSamInclude" class="mask-recipe-rows"></div>
@@ -468,7 +468,7 @@
                   <div class="field-row">
                     <label for="maskPreviewMode">Inspect</label>
                     <select id="maskPreviewMode" aria-label="Mask preview mode">
-                      <option value="combined">Combined mask</option><option value="raw">Raw selected mask</option>
+                      <option value="combined">Combined mask</option><option value="combined_overlay">Combined overlay</option><option value="raw">Raw selected mask</option>
                       <option value="weighted">Weighted selected mask</option><option value="overlay">Selected overlay</option>
                       <option value="redacted">Redacted image</option><option value="original">Original image</option>
                     </select>

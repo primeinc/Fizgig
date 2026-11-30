@@ -1753,10 +1753,15 @@ def _mask_note(desc, values, image_folder):
                 "(for photo.jpg). Start won't run with this ticked and no masks.")
     else:
         line = f"Masks found for {rep['with']} of {rep['total']} pictures. The rest train as normal."
-    if rep["bad"]:
-        shown = rep["bad"][:5]
-        line += (f"\n\n{len(rep['bad'])} mask(s) won't be used, so their pictures train without one:\n"
-                 + "\n".join(shown) + (f"\n... and {len(rep['bad']) - 5} more" if len(rep["bad"]) > 5 else ""))
+    if rep["skipped"]:
+        line += f" {rep['skipped']} explicitly empty generated mask(s) exclude their entire pictures."
+    if rep["strict_bad"]:
+        line += "\n\nGenerated masks must be repaired before training:\n" + "\n".join(rep["strict_bad"][:5])
+    ordinary_bad = [m for m in rep["bad"] if m not in rep["strict_bad"]]
+    if ordinary_bad:
+        shown = ordinary_bad[:5]
+        line += (f"\n\n{len(ordinary_bad)} mask(s) won't be used, so their pictures train without one:\n"
+                 + "\n".join(shown) + (f"\n... and {len(ordinary_bad) - 5} more" if len(ordinary_bad) > 5 else ""))
     return line
 
 

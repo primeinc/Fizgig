@@ -5985,7 +5985,9 @@ function maskRecipeRender() {
         "aria-label": "Inspect " + kind + " prompt " + (index + 1), "aria-pressed": String(selected), onclick: () => {
           S.prep.samSelected = selected ? null : {kind, index};
           $("maskPreviewMode").value = selected ? "combined" : "raw";
-          maskRecipeRender(); maskRefreshPreview();
+          maskRecipeRender();
+          if (S.prep.samNames?.length) maskRefreshPreview();
+          else if (!selected) maskSamPreview(true);
         }});
       const remove = el("button", {class: "btn btn-sm", type: "button", text: "Remove",
         "aria-label": "Remove " + kind + " prompt " + (index + 1), onclick: () => {
@@ -6003,7 +6005,7 @@ function maskRecipeRender() {
           }, onchange: maskSamSave});
         parts.push(el("div", {class: "mask-recipe-slider"}, range, value));
         if (kind === "exclude") parts.push(el("label", {class: "checkbox-label"},
-          el("input", {type: "checkbox", checked: !!row.hard, onchange: e => {
+          el("input", {type: "checkbox", checked: !!row.hard, "aria-label": "Hard exclude " + (index + 1), onchange: e => {
             row.hard = e.target.checked;
             if (row.hard) row.strength = 1;
             maskRecipeRender(); maskSamSave(); maskRefreshPreview();
@@ -6080,7 +6082,7 @@ async function maskInfo() {
           if (index >= 0) { S.prep.samSelected = {kind: k, index}; break; }
         }
       }
-      if (mode === "combined") S.prep.samSelected = null;
+      if (mode === "combined" || mode === "combined_overlay") S.prep.samSelected = null;
       maskRecipeRender(); maskRefreshPreview();
     });
     $("maskRecipePresets").append(namedSetsBar({
@@ -6703,7 +6705,8 @@ async function pollPrep() {
       $("maskStop").style.display = S.prep.running ? "" : "none";
       if (!S.prep.running) { maskStopReset(); if (r.folder === S.imageFolder) maskOutput(r.output_folder); }
     }
-    if (was && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
+    // A small dataset may finish before the first poll, without ever showing "running".
+    if ((was || S.prep.masking) && !S.prep.running) { if (S.prep.masking && S.me) S.me.wantList = true; prepSummary(); loadDatasets(); maskInfo(); S.prep.masking = false; }
   }
   if (S.prep.running) S.prep.timer = setTimeout(pollPrep, 1000);
 }
