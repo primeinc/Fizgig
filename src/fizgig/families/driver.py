@@ -78,6 +78,7 @@ def with_prior(loss, prior, base, se_base, mw, *weights):
     if base is None or mw is None:
         return loss
     # clamped: a face boost (weights above 1, inside the mask) never makes the outside negative
+    import torch
     outside = torch.where(mw.isneginf(), torch.zeros_like(mw), (1.0 - mw).clamp_min(0.0))
     return loss + float(prior.weight) * weighted_loss(se_base, *weights, outside)
 
