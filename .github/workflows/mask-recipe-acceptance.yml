@@ -1,0 +1,44 @@
+name: Mask recipe acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/fizgig/dataset/mask_recipe.py'
+      - 'src/fizgig/dataset/sammask.py'
+      - 'src/fizgig/dataset/masks.py'
+      - 'src/fizgig/dataset/prep.py'
+      - 'src/fizgig/web/prep_jobs.py'
+      - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/static/**'
+      - 'checks/test_mask_recipes.py'
+      - 'checks/mask_recipe_acceptance.py'
+      - '.github/workflows/mask-recipe-acceptance.yml'
+permissions:
+  contents: read
+concurrency:
+  group: mask-recipe-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU and browser dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Weighted masks and redaction through the production browser
+        run: python -u checks/mask_recipe_acceptance.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mask-recipe-evidence
+          path: mask-recipe-evidence/
+          if-no-files-found: warn
