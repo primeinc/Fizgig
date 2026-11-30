@@ -194,9 +194,7 @@ def mask_problem(path, image_size, image_path=None):
         return "can't be read"
     if not aspect_ok(size, image_size):
         return "isn't the shape of its picture (cropped or rotated after the mask was made?)"
-    import numpy as np
-    m = np.asarray(read_mask(path).reduce(4) if min(size) >= 64 else read_mask(path), dtype=np.float32) / 255.0
-    if not recipe_mask(path) and float(m.mean()) < MIN_COVER:
+    if not recipe_mask(path) and not read_mask(path).getbbox():
         return "is (almost) all black - it leaves nothing to train on"
     return ""
 
