@@ -26,7 +26,7 @@ import cv2
 
 from fizgig.dataset import compact_text
 from fizgig.dataset.masks import (SEG_AREAS, element_map, face_box, folder_names, is_mask_file, load_element,
-                                  load_face, load_mask, mask_for_stem, mask_problem)
+                                  load_face, load_mask, mask_for_stem, mask_problem, recipe_mask, recipe_mask_empty)
 from fizgig.utils.safetensors import mem_eff_save_file, MemoryEfficientSafeOpen
 from fizgig.training.metadata import (ARCHITECTURE_KLEIN_9B, ARCHITECTURE_KLEIN_9B_FULL,
                                       ARCHITECTURE_MINIMAX)
@@ -1499,7 +1499,12 @@ class ImageDataset(torch.utils.data.Dataset):
                     _pic = next((os.path.join(_mdir, _mask_names[n]) for n in
                                  (item_key.lower() + e.lower() for e in IMAGE_EXTENSIONS) if n in _mask_names), None)
                     _why = mask_problem(item_info.mask_path, image_size, _pic)
+                    if not _why and recipe_mask_empty(item_info.mask_path):
+                        logger.info("[masks] %s has an explicit empty mask; skipping this picture", item_key)
+                        continue
                     if _why:
+                        if _why != "can't be read" and recipe_mask(item_info.mask_path):
+                            raise ValueError(f"{item_info.mask_path}: {_why}; regenerate the weighted mask before training")
                         misfit_masks.append(f"{os.path.basename(item_info.mask_path)} ({_why})")
                         item_info.mask_path = None              # its picture trains unmasked, and the log says so
                 masked_items += bool(item_info.mask_path)
