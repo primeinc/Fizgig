@@ -202,3 +202,55 @@ def test_preview_inspection_does_not_change_saved_mask(tmp_path):
     assert len(seg.calls) == 1
     assert raw["layers"][0]["instances"] == 1
     assert sorted(x.name for x in tmp_path.iterdir()) == ["p.png"]
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_all_hard_grid_has_finite_zero_loss(dtype):
+    se = torch.ones(2, 4, dtype=dtype, requires_grad=True)
+    w = torch.full((2, 4), -float("inf"), dtype=dtype)
+    loss = weighted_loss(se, w)
+    assert loss == 0 and torch.isfinite(loss)
+    assert torch.equal(picture_losses(se, w), torch.zeros(2))
+    loss.backward()
+    assert torch.equal(se.grad, torch.zeros_like(se))
+
+
+def test_real_dataset_skips_empty_and_loads_hard_mask(tmp_path, monkeypatch):
+    from safetensors.torch import save_file
+    from fizgig.dataset import image_dataset as ids
+    from fizgig.families.registry import get as get_family
+    folder, cache = tmp_path / "data", tmp_path / "cache"
+    folder.mkdir()
+    cache.mkdir()
+    arch = get_family("klein").arch_id
+    for name in ("empty", "hard", "plain"):
+        Image.new("RGB", (256, 256)).save(folder / f"{name}.png")
+        (folder / f"{name}.txt").write_text("subject")
+        save_file({"latent_32x32": torch.ones(16, 32, 32)}, str(cache / f"{name}_0256x0256_{arch}.safetensors"))
+        save_file({"text_embed": torch.zeros(4, 16)}, str(cache / f"{name}_{arch}_te.safetensors"))
+    masks.save_recipe_mask(folder / "empty-masklabel.png", np.zeros((256, 256), np.float32))
+    hard = np.zeros((256, 256), bool)
+    hard[:128] = True
+    masks.save_recipe_mask(folder / "hard-masklabel.png", np.ones((256, 256), np.float32), hard)
+
+    def dataset():
+        return ids.ImageDataset(resolution=(256, 256), caption_extension=".txt", batch_size=1,
+                                num_repeats=1, enable_bucket=True, bucket_no_upscale=True,
+                                image_directory=str(folder), cache_directory=str(cache), architecture=arch)
+
+    monkeypatch.setattr(ids.ImageDataset, "loss_masks", False)
+    with pytest.raises(ValueError, match="enable masked training"):
+        dataset().prepare_for_training()
+    monkeypatch.setattr(ids.ImageDataset, "loss_masks", True)
+    ds = dataset()
+    ds.prepare_for_training()
+    bm = ds.batch_manager
+    keys = {it.item_key for bucket in bm.buckets.values() for it in bucket}
+    assert keys == {"hard", "plain"}
+    batches = [bm[i] for i in range(len(bm))]
+    hard_batch = next(b for b in batches if "hard" in b["item_keys"])
+    assert torch.isneginf(hard_batch["loss_mask"]).any()
+    (folder / "hard-masklabel.png").unlink()
+    with pytest.raises(ValueError, match="hard exclusion disappeared"):
+        for i in range(len(bm)):
+            bm[i]

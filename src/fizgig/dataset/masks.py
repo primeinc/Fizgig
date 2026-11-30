@@ -172,6 +172,23 @@ def recipe_mask_empty(path):
     return recipe_mask(path) and not read_mask(path).getbbox()
 
 
+def requires_masked_training(path):
+    """A hard exclusion or explicit generated skip must not silently become ordinary training."""
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            hard = im.info.get(HARD_MARKER) == "1"
+            generated = im.info.get(RECIPE_MARKER) == "1"
+    except OSError:
+        return False  # ordinary unreadable masks retain the existing invalid-mask report
+    return hard or (generated and not read_mask(path).getbbox())
+
+
+def strict_mask_paths(folders, image_exts):
+    return [m for folder in folders if folder
+            for m in folder_masks(folder, image_exts).values() if requires_masked_training(m)]
+
+
 def exif_rotated(image_path):
     """Does the picture carry a rotation flag (EXIF orientation other than 1)? Image Prep re-saves such a picture
     upright."""
@@ -194,8 +211,12 @@ def mask_problem(path, image_size, image_path=None):
         return "can't be read"
     if not aspect_ok(size, image_size):
         return "isn't the shape of its picture (cropped or rotated after the mask was made?)"
-    if not recipe_mask(path) and not read_mask(path).getbbox():
-        return "is (almost) all black - it leaves nothing to train on"
+    try:
+        hard_mask(path)  # also validates the alpha channel when a hard marker is present
+        if not recipe_mask(path) and not read_mask(path).getbbox():
+            return "is all black - it leaves nothing to train on"
+    except (ValueError, OSError) as e:
+        return str(e) or "can't be read"
     return ""
 
 
@@ -203,7 +224,7 @@ _MEMO = {}
 
 
 def load_mask(path, image_size, bucket_reso, latent_hw):
-    """A mask on a cached latent's grid: (h, w) float32 numpy in [0, 1], or None when the mask can't be used (the
+    """A mask on a cached latent's grid: (h, w) float32 numpy in [0, 1] with -inf for hard exclusions, or None when the mask can't be used (the
     training prep checked it with mask_problem and logged any it won't use). image_size: the picture's (w, h) as cached;
     bucket_reso: its bucket (w, h); latent_hw: the latent's (h, w)."""
     try:

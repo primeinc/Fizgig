@@ -30,7 +30,10 @@ def normalize_rows(value, kind):
             row = {"prompt": row}
         if not isinstance(row, dict):
             raise ValueError(f"{kind}: invalid prompt row")
-        prompt = str(row.get("prompt", "")).strip()
+        prompt = row.get("prompt", "")
+        if not isinstance(prompt, str):
+            raise ValueError(f"{kind}: prompt must be text")
+        prompt = prompt.strip()
         if not prompt:
             continue
         if len(prompt) > 256:
@@ -61,8 +64,11 @@ def normalize(value):
     if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
         raise ValueError("Redaction color must be #RRGGBB")
     try:
-        padding = int(redaction.get("padding", 4))
-    except (ValueError, TypeError):
+        raw_padding = float(redaction.get("padding", 4))
+        padding = int(raw_padding)
+        if raw_padding != padding:
+            raise ValueError("Redaction padding must be a whole number")
+    except (ValueError, TypeError, OverflowError):
         raise ValueError("Invalid redaction padding") from None
     if not 0 <= padding <= 256:
         raise ValueError("Redaction padding must be 0–256 pixels")

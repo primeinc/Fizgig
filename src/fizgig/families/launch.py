@@ -2159,6 +2159,12 @@ def start_problems(desc, inputs):
         out += checks.training_folder(f, _s(v.get("caption_ext", ".txt")), media_exts=exts,
                                       label=f"the sub-folder {rel}")
         out += clip_problems(desc, f)
+    if not masked_on(desc, v) and not slider_on(desc, v, "prompts"):
+        from fizgig.dataset.masks import strict_mask_paths
+        strict = strict_mask_paths(mask_folders(desc, v), IMAGE_EXTENSIONS)
+        if strict:
+            out.append("This dataset has hard exclusions or explicit skip masks. Enable Masked training on a "
+                       "model that supports it before starting.")
     if masked_on(desc, v) and not mask_report(desc, v)["with"]:
         out.append("Masked training is on, but no picture in the training folder has a mask it can use. Save each "
                    "mask beside its picture with -masklabel added to the name (photo.jpg -> photo-masklabel.png: "

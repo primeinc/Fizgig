@@ -39,16 +39,27 @@ Make masks after resizing and face crops. A crop made later carries its mask wit
 
 ### …make masks of anything, by naming it (SAM 3.1)?
 
-Tick **Use SAM 3.1: masks from words** on the same card. Instead of the list above you type what the masks show:
+Choose **SAM 3.1** on the same card. Add a row for each phrase you want to detect.
 
-- **Mask these**: a few words for each thing, separated by commas: `person`, `hair, face`, `the dog`, `red dress`.
-- **Leave these out** (optional): what to take away from that: `glasses`, `phone`, `hat`.
+- **Mask these:** strength 0–100%. Overlapping inclusions use the maximum weight, not the sum.
+- **Leave these out:** strength 0–100%. The strongest overlapping exclusion reduces the inclusion weight proportionally. With no inclusion rows, the starting mask is the whole picture.
+- **Hard:** an exclusion whose direct training and prior-preservation loss is exactly zero, regardless of the mask floor. Turn on Masked training to use it.
 
-**Preview on 2 pictures** shows the first two pictures with their masks over them before you make any. Then press **Make masks**.
+For example, Person 60%, Face 100%, Clothing excluded 50% yields 100% over the face, 60% over the rest of the person and 30% over overlapping clothing. At full strengths this is the previous union/subtraction behavior. The training floor still applies to ordinary (not hard) weights, and training normalizes each picture's loss.
 
-SAM 3.1 is Meta's Segment Anything model. It finds whatever you name, with sharper edges than the person finder (around hair especially). The first time, press **Download** on the card: it fetches the model (1.75 GB) into Fizgig's models folder, once, and it stays there through updates.
+**Preview on 2 pictures** shows the combined grayscale mask. Use each row's Inspect control to view its raw detection, weighted mask or overlay. The preview lists instance counts, model scores and covered area. Inspection does not change saved training masks. Changing a strength recomposes cached detections; new phrases need inference. The bounded in-memory cache can be evicted or lost at restart.
 
-It runs on the GPU, a fraction of a second a picture once it has loaded; on a computer without one it takes several seconds a picture. Make masks when nothing is training. **Only my subject** works with it too.
+Recipes save with the current dataset in `fizgig_masks.json`. Save a named recipe to reuse it on another dataset; loading a preset copies its settings, not a live reference. Changes to a recipe do not change existing mask files until you make masks again. Existing manually painted masks are preserved unless you request replacement.
+
+SAM 3.1 is Meta's Segment Anything model. The first time, press **Download** on the card: it fetches the model (1.75 GB) into Fizgig's models folder. Make masks when nothing is training. **Only my subject** works with it too.
+
+### …remove something from the actual training pictures?
+
+Add phrases under **Redact these**, select a replacement color and padding, then preview **Redacted image**. Redaction overwrites the detected pixels (including transparency), before latent encoding. By default it also hard-excludes those pixels from loss. The **Create redacted dataset** button writes a new sibling folder and keeps your source images and captions untouched. Select **Use redacted dataset** and caption that new folder before caching/training it. Old captions and latent caches are not copied.
+
+A model can miss an object or its edges: inspect the generated pictures, including any no-match warnings. Redaction removes the detected source pixels, not necessarily every clue to the object's identity or shape. This feature is for still images, not video/audio. A hard loss exclusion alone does not hide content from the model's input.
+
+Hard-exclusion masks store an alpha plane and PNG metadata in the same `-masklabel.png` file. Keep them in Fizgig or an editor that preserves both. Ordinary grayscale masks still work. Fizgig's mask editor preserves hard regions; regenerate the recipe to change them.
 
 ### …keep only my subject when there are other people in the picture?
 
@@ -85,7 +96,7 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 
 **A mask Fizgig won't use.** These are named under the tick and in the training log, and their pictures train without a mask:
 
-- **All black.** It leaves nothing to train on.
+- **All-black ordinary mask.** It leaves nothing to train on. An explicit all-black SAM recipe mask instead skips that picture in masked training. Hard-exclusion and explicit-skip masks require Masked training; Start will not silently treat them as ordinary pictures.
 - **Not its picture's shape.** The picture was cropped or rotated after the mask was made.
 
 **Masks go with their pictures.** Remove on the Captions tab, Move Marked in the Look Filter, Image Prep's resize and face crops, Move a run and a training share all take a picture's mask along.
