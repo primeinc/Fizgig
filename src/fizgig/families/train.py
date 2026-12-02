@@ -1595,6 +1595,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     # ---- Auto precision / swap: planned on an empty card (the description's figures include the preview VAE)
     auto_precision = precision == "auto"
+    ema_on_cpu = False                         # a tight 4-bit fit keeps the EMA's average in system memory (#422)
     if precision == "auto" or blocks_to_swap < 0:
         req = (precision, blocks_to_swap)
         res = user_config.get("general", {}).get("resolution") or [1024, 1024]
@@ -1620,12 +1621,18 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 # slower than nf4 in #337's measurement, and the figures leave room on Linux - keep nf4, say what to
                 # change so it fits for certain (a Windows card past its memory spills into system RAM and crawls)
                 precision, blocks_to_swap, why = plain
+                # the EMA's average (fp32, 0.8 GB at LoKR factor 8) moves to system memory: the same numbers,
+                # averaged on a background thread while the next step trains (#422: the 16 GB card ran out of memory
+                # with Windows' spill into system memory turned off, and crawled with it on)
+                ema_on_cpu = bool(quant.adapter_ema(run_plan))
                 logger.warning(
                     f"[precision] tight fit: this run's {'LoKR' if str(network_type).lower() == 'lokr' else 'LoRA'}, "
                     f"its optimizer{' and EMA' if quant.adapter_ema(run_plan) else ''} take ~{adapter_gb:.1f} GB "
-                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card. If steps slow down as the "
-                    "run goes (Windows spilling into system memory), or it runs out of memory: turn Weight averaging "
-                    "(EMA) off, lower Target Megapixels, or use a standard LoRA")
+                    "more than a rank-16 LoRA, so the 4-bit base may not fit this card"
+                    + (" - the EMA's average is kept in system memory to make room" if ema_on_cpu else "")
+                    + ". If steps slow down as the run goes (Windows spilling into system memory), or it runs out of "
+                    "memory: " + ("" if ema_on_cpu else "turn Weight averaging (EMA) off, ")
+                    + "lower Target Megapixels, or use a standard LoRA")
             from fizgig.utils.gpu_backend import is_rocm
             from fizgig.utils.rocm_alloc import expandable_in_effect
             if not kept and precision == "nf4" and "closely" in why and is_rocm() and not expandable_in_effect():
@@ -2095,13 +2102,14 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         from fizgig.training.ema import EMAWeights
         _total = max(1, int(group.num_train_items) * max(1, int(max_train_epochs)))
         ema_decay = min(0.995, max(0.5, 1.0 - 4.0 / _total))
-        ema = EMAWeights(net, ema_decay, ramp=2)
+        ema = EMAWeights(net, ema_decay, ramp=2, on_cpu=ema_on_cpu)
         logger.info(f"[ema] SHORT-RUN mode: {_total} steps -> decay {ema_decay:.3f} (window ~ a quarter of the run), "
                     f"fast ramp - checkpoints and previews use the average")
     elif ema_decay and float(ema_decay) > 0:
         from fizgig.training.ema import EMAWeights
-        ema = EMAWeights(net, float(ema_decay))
-        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average")
+        ema = EMAWeights(net, float(ema_decay), on_cpu=ema_on_cpu)
+        logger.info(f"[ema] ON at decay {float(ema_decay):g} - checkpoints and previews use the running average"
+                    + (" (kept in system memory, averaged while the next step trains)" if ema.on_cpu else ""))
 
     start_epoch = global_step = 0
     if resume_state_dir:
@@ -2667,7 +2675,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
         else:
             rows.append(["Negative prompt", "none (CFG 1 doesn't use one)"])
         rows += [["Size", f"{sample_width} × {sample_height}"],
-                 ["Seed", f"{sample_seed} for the first prompt, then one more for each prompt after it"]]
+                 ["Seed", f"{sample_seed} for the first prompt, {sample_seed + 1} for the second and so on, the same "
+                          "every round" if sample_seed else "a new random seed every round"]]
         return rows
 
     def write_mode(mode, epoch=None, look=False, helper=""):
@@ -2825,6 +2834,8 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                 return list(range(sn["epoch"], sn["last"] + 1))
             comb = {k: (v + th[k].float()) if k in th else v for k, v in mine.items()}
             save_file(comb, os.path.join(sn["dir"], "combined.safetensors"))
+            if ema is not None:
+                ema.sync()
             before = [p.detach().float().clone() for p in ema.params] if ema is not None else None
             net.load_trainable(os.path.join(sn["dir"], "combined.safetensors"))
             if ema is not None:          # the average moves by the helper's change too, or saves and previews (made
@@ -2937,17 +2948,56 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
     # now against the first steps', and ends with "Up to speed" once steps stop getting faster - or with epoch 3.
     _sizes = len({tuple(k[-2:]) for ds in getattr(group, "datasets", [])
                   for k in getattr(getattr(ds, "batch_manager", None), "bucket_resos", ())}) or 1
-    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False}
+    warm = {"start": time.time(), "said": 0.0, "prev": None, "dts": [], "done": False,
+            "last": [], "raw": [], "best": None, "slow": 0, "work": None}
+    med = lambda xs: sorted(xs)[len(xs) // 2]
 
-    def _warmup_tick(ep):
+    def _batch_work(b):
+        try:
+            return int(b["latents"].numel())
+        except Exception:
+            return None
+
+    def _slow_watch(dt):
+        # Steps getting slower, not faster (#422: 3.7 s at the start, 15 s by step 26 - a 16 GB Windows card spilling
+        # into system memory - while the warm-up note said "Still speeding up"). Time per latent element (pictures of
+        # mixed sizes take mixed times), its 10-step median against the fastest so far: said at 1.6x, again at 3x
+        work = warm["work"] or 1
+        last, raw = warm["last"], warm["raw"]
+        last.append(dt / work)
+        raw.append(dt)
+        if len(last) > 10:
+            del last[0], raw[0]
+        if len(last) < 10:
+            return False
+        now_s = med(last)
+        warm["best"] = now_s if warm["best"] is None else min(warm["best"], now_s)
+        ratio = now_s / max(1e-12, warm["best"])
+        level = 2 if ratio >= 3.0 else 1 if ratio >= 1.6 else 0
+        if level > warm["slow"]:
+            warm["slow"] = level
+            why = ("Usually the run no longer fits in the card's memory and Windows is spilling into system memory, "
+                   "which is many times slower" if os.name == "nt" else
+                   "Usually the card is short of memory, or held back by heat or another program")
+            logger.warning(f"[speed] Steps are getting slower: {med(raw):.2f} s/step now, about {ratio:.1f}x slower "
+                           f"than at their fastest. {why}. To fit: lower Target Megapixels, turn Weight averaging (EMA) "
+                           "off, or swap more blocks (Block swap).")
+        return ratio >= 1.6
+
+    def _warmup_tick(ep, work=None):
+        now = time.time()
+        dt = None if warm["prev"] is None else now - warm["prev"]
+        warm["prev"] = now
+        slowing = _slow_watch(dt) if dt is not None else False
+        warm["work"] = work                      # this step's size, for the next tick's time
         if warm["done"]:
             return
-        now = time.time()
-        if warm["prev"] is not None:
-            warm["dts"].append(now - warm["prev"])
-        warm["prev"] = now
+        if dt is not None:
+            warm["dts"].append(dt)
         dts = warm["dts"]
-        med = lambda xs: sorted(xs)[len(xs) // 2]
+        if slowing:                              # not a warm-up: the note above says what is happening
+            warm["done"] = True
+            return
         # steady: the last 10 steps no faster than the 10 before (within 10%), once every picture size has been
         # met (the first epoch done) where a new size could still compile
         steady = (len(dts) >= 20 and med(dts[-10:]) >= 0.9 * med(dts[-20:-10])
@@ -3194,7 +3244,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                    else None)                       # the helper's images this epoch (both sides draw the same)
         warm["prev"] = None                  # an epoch's first step isn't timed against the last one's end
         for i, batch, _only in _epoch_batches(epoch):
-            _warmup_tick(epoch - start_epoch)
+            _warmup_tick(epoch - start_epoch, _batch_work(batch))
             if _only is not None:              # a catch-up: the helper's images this GPU trains after all
                 pass
             elif share_now[0] is not None:
