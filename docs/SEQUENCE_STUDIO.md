@@ -1,26 +1,53 @@
 # Sequence Studio: experimental IS2V workbench
 
-This is an isolated experiment in the Fizgig web application, not a new model or a replacement for Studio. Baseline: sequence-studio-baseline-20261130 (6882bfb3dde5b973bbb619145cd3723ed0177925). Work on sequence-studio-spike and PR into sequence-studio only.
+This is an isolated, model-aware experiment in the Fizgig web application, not a new model or a replacement for Studio. Baseline: sequence-studio-baseline-20261130 (6882bfb3dde5b973bbb619145cd3723ed0177925). Work on sequence-studio-spike and PR into sequence-studio only.
 
 ## Start the experiment
 
-Use the normal Fizgig installation and launch procedure on the experimental branch. Restart the running server after checkout. Set the ordinary MiniMax H3 DiT, VAE, text encoder and optional Turbo/LoRA settings in Preferences. Configure Qwen3-VL through the existing caption model preference (the Krea 2 encoder or secondary model). Select Sequence Studio in the sidebar.
+Use the normal Fizgig installation and launch procedure on the experimental branch. Restart the running server after checkout. Set the ordinary MiniMax H3 DiT, VAE, text encoder and optional Turbo/LoRA settings in Preferences. Configure Qwen3-VL through the existing caption model preference (the Krea 2 encoder or secondary model). Select Sequence Studio in the sidebar and choose MiniMax H3 through its App model selector. It is the same model selection used by Start, Samples and Training, not a private Sequence Studio model list.
 
 1. Drop four ordered photographs in Timeline keystones; drop unrelated appearance guides in References instead.
-2. Set the native window to 124 frames, then set keystone indices to 0, 22, 57 and 123 (24 FPS). The last index is 123, not 124. Drag the timeline markers or type frame/second values. Reorder photo cards without changing the time slots.
-3. Click Analyze sequence and infer all. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
+2. Set the project timeline to 124 frames, then set keystone indices to 0, 22, 57 and 123 (24 FPS). The last index is 123, not 124. Drag the timeline markers or type frame/second values. Reorder photo cards without changing the time slots.
+3. Click Analyze sequence and infer all. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Select a transition in the aligned transition track to inspect and edit its motion prompt; expand a keystone’s metadata to see observed captions and capture evidence. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
 4. Start with the standard first/last checkpoint, 640x768, a fixed seed and 6 steps. Queue pairwise clips. Each native clip length is displayed; pairwise duration can differ from the requested interval because of H3's grid. Compare individual clips in Experiment results. Click a result’s source-keystone thumbnail to pause the player inside the intended guide frame; the thumbnail is the original input, not a claim that inference matched it.
 5. Switch to One multi-anchor window with the same guides and seed. Leave the override empty to compile the per-transition prompts. The linked preview updates with strategy, timing, and prompt edits; editing it turns it into a manual override. A single window has one text embedding, not independently masked temporal prompts.
 6. Switch to Multi-anchor continuation with a native 73-frame piece length. It uses Fizgig's native timed prompt grammar and selects prompts per piece. The linked preview switches to the native timed grammar automatically, or write a manual override with timed lines such as 2.375s: subject turns. Piece boundaries may not coincide with requested transitions.
 7. Save/export the project JSON, record the native Studio logs (including peak VRAM if reported), and compare visible fidelity at interior guides, prompt bleed and motion continuity. A JSON export references uploaded files on the original server; it is not a self-contained archive.
 
-The Studio queue is shared with the original Studio. Captioning may require unloading an idle Studio model after confirming; save any unsaved preview first. Queue jobs are persistent, and their saved videos use the original output folder. Pause/resume is shared. Queue entries may disappear when the normal queue history is pruned; previously observed saved paths remain in the project.
+The Studio queue is shared with the original Studio; each queued request records the actual model family. Captioning may require unloading an idle Studio model after confirming; save any unsaved preview first. Queue jobs are persistent, and their saved videos use the original output folder. Pause/resume is shared. Queue entries may disappear when the normal queue history is pruned; previously observed saved paths remain in the project.
+
+## Model-aware controls and generation contracts
+
+The timeline uses a 24 FPS project clock. Switching the application family preserves project length, keystone positions, captions, inferred transition prompts, appearance references, and existing job records. Generation settings are remembered per video family. An image-only or audio-only family leaves project editing available and disables inference.
+
+| Selected model/checkpoint | Strategy | Native conditioning |
+| --- | --- | --- |
+| MiniMax H3 FL2VA | Pairwise | Native first/last slots, one independent prompt/job per transition |
+| MiniMax H3 FL2VA | Multi-anchor window | Indexed temporal guides, one shared text embedding |
+| MiniMax H3 FL2VA | Continuation | Indexed guides; prompt selected at each native piece midpoint |
+| MiniMax H3 FL2VA | Forward | First-frame slot only; end photo is analysis/comparison |
+| MiniMax H3 Ref2VA | Reference-only | Native one/two untimed appearance slots; no temporal guide |
+| MiniMax H3 Ref2VA | Mixed pairwise/window/continuation (experimental) | Indexed guides plus one/two appearance slots; GPU validation pending |
+| Vimoo 1.0 Lite | Forward | Native first-frame slot and SigLIP; no end-frame constraint |
+
+The existing Studio layout and family descriptors supply model controls and the native frame grid. H3 uses Turbo; Vimoo uses Distilled (12 steps; full model 50 steps, CFG 4 with negative prompt). CFG is chosen by the existing model sampling regime, not a free motion control. Vimoo needs SigLIP for I2V. Appearance references are analysis context only for FL2VA and Vimoo. Ref2VA's official contract supports more references than this local Studio's two slots; the workbench does not claim the upstream maximum. Use the local native numbered picture notation in reference prompts.
+
+In forward mode, the next keystone is an unconditioned comparison target, not a frame the model is required to reach. Reference-only mode does not use either timed keystone as a frame guide. A later photo may inform a VLM transition prompt without becoming an inference conditioning image. Independent jobs are not automatically joined.
+
+Project timing is never snapped on model changes. Independent clips report the requested inclusive frame count and native output count (nearest model grid, excluding single-frame outputs). Joint windows round up to the native grid without moving keystones; extra trailing frames are unconstrained. H3 uses 17n+5 and Vimoo uses 4n+1 at 24 FPS. Output duration is frames/FPS; time to last frame is (frames-1)/FPS. No retiming or assembly is implied.
+
+### Source provenance
+
+- [Fizgig upstream e011d1f6e23567792e95c0e76c587e285f3ecf51](https://github.com/shootthesound/Fizgig/tree/e011d1f6e23567792e95c0e76c587e285f3ecf51): `src/fizgig/web/static/app.js` (`chooseFamily`, `studioKind`, `studioExtraKind`), `src/fizgig/web/studio.py#layout`, `src/fizgig/vimoo/workbench.py#VimooWorkbenchEngine`, `docs/VIMOO.md#previews`. Reused app selection and native Studio request shape; adapted layout capabilities in Sequence Studio.
+- [MiniMax upstream 199b7d0e1fd95e7b3eafa8c15eca692534142427](https://github.com/MiniMax-AI/MiniMax-H3/blob/199b7d0e1fd95e7b3eafa8c15eca692534142427/README.md): README task-family table. Official FL2VA supports endpoints, Ref2VA supports untimed multimodal references. Local indexed H3 guides are an implementation capability, not an official guarantee of arbitrary anchor fidelity.
+- [Vimoo upstream df2ea2cbc0a4a21907f21adba3fa8c145f30902c](https://github.com/Vimoo-AI/Vimoo-1.0/blob/df2ea2cbc0a4a21907f21adba3fa8c145f30902c/README.md): README Lite TI2V examples. Optional first image, 24 FPS, 4n+1. Upstream documents /16 spatial alignment; this Fizgig adapter declares /32. Retain the stricter adapter contract.
+- [Local baseline 6ad9ffd3b3a130616c26b9a9860a58834bddad31](https://github.com/primeinc/Fizgig/tree/6ad9ffd3b3a130616c26b9a9860a58834bddad31): `src/fizgig/families/{minimax,vimoo}.py`, `src/fizgig/scripts/studio_worker.py#_cond`, `src/fizgig/minimax/continuation.py#piece_prompts`. Native slots for endpoint, first-frame and reference-only jobs; indexed path for temporal windows and experimental mixed conditioning.
 
 ## Controlled spike
 
 Use a real source video, withhold all but four frames at irregular indices, and test the resulting clips against the withheld footage. Compare generic, generated and manually written prompts; hold seed/canvas/steps constant, then repeat seeds. Test a fixed camera and a moving camera. Record wall-clock time, peak VRAM, anchor fidelity, motion at the joins, and actions occurring in unintended spans. Test 57 as a non-boundary guide.
 
-Use the reference checkpoint separately when assessing mixed appearance-reference and temporal-guide conditioning; that mixed path is experimental and not established by a CPU test. With the standard checkpoint, appearance references are used for VLM context only.
+Use the reference checkpoint separately when assessing mixed appearance-reference and temporal-guide conditioning; that mixed path is experimental and not established by a CPU test. Switching to the reference checkpoint defaults to reference-only generation. Select a mixed strategy deliberately to test it. With the standard checkpoint, appearance references are used for VLM context only.
 
 ## Deliberate limits of this spike
 

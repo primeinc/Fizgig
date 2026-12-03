@@ -110,6 +110,8 @@ def run(root):
                 tab.click()
                 expect(page.locator("#tab-sequence")).to_be_visible()
                 expect(page.locator("#seqCancel")).to_be_hidden()
+                page.locator("#seqFamily").select_option("minimax")
+                expect(page.locator("#seqModelNote")).to_contain_text("MiniMax H3", timeout=30000)
                 expect(page.locator("#seqOverride")).to_be_disabled()
                 expect(page.locator("#seqSettings select").first).to_be_visible(timeout=30000)
                 page.locator("#seqAddAnchors").set_input_files([str(p) for p in files])
@@ -192,7 +194,8 @@ def run(root):
                 for item, pair in zip(items[:3], ((0, 1), (1, 2), (2, 3))):
                     x = item["render"]["extra"]
                     assert [k["path"] for k in x["keyframes"]] == [p["anchors"][i]["path"] for i in pair]
-                    assert [k["frame_index"] for k in x["keyframes"]] == [0, x["video"]["frames"] - 1]
+                    assert [k["slot"] for k in x["keyframes"]] == ["first", "last"]
+                    assert all("frame_index" not in k for k in x["keyframes"])
                     assert not x["video"]["pieces"]
                 for item in items[3:]:
                     assert [k["frame_index"] for k in item["render"]["extra"]["keyframes"]] == [0, 22, 57, 123]
@@ -237,6 +240,24 @@ def run(root):
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
                 expect(page.locator("#seqJobs video")).to_have_count(1)
                 assert len(calls) == 9 and len(studio_queue.status()["items"]) == 5
+                # Real app family switch preserves the project and changes the native renderer.
+                before_switch = project()
+                page.locator("#seqFamily").select_option("vimoo")
+                expect(page.locator("#seqModelNote")).to_contain_text("Vimoo", timeout=30000)
+                expect(page.locator("#seqMode")).to_have_value("forward")
+                assert page.locator("#familySelect").input_value() == "vimoo"
+                assert project()["frames"] == before_switch["frames"] and project()["anchors"] == before_switch["anchors"]
+                assert project()["prompts"] == before_switch["prompts"] and project()["refs"] == before_switch["refs"]
+                expect(page.locator("#seqTransitionTrack button")).to_have_count(3)
+                page.locator("#seqTransitionTrack button").nth(1).click()
+                expect(page.locator("#seqGaps")).to_contain_text("Transition 2 → 3")
+                expect(page.locator("#seqSettings").get_by_text("Distilled LoRA", exact=False)).to_be_visible()
+                assert not page.locator("#seqSettings").get_by_text("Continuation piece frames", exact=True).count()
+                assert not page.locator("#seqSettings").get_by_text("Sound", exact=True).count()
+                page.locator("#seqFamily").select_option("minimax")
+                expect(page.locator("#seqModelNote")).to_contain_text("MiniMax H3", timeout=30000)
+                expect(page.locator("#seqMode")).to_have_value(before_switch["mode"])
+                assert page.locator("#familySelect").input_value() == "minimax"
                 assert not errors, errors
                 artifact_dir = os.environ.get("FIZGIG_SEQUENCE_ARTIFACT_DIR")
                 if artifact_dir:
@@ -314,6 +335,7 @@ def run(root):
                 assert all(a["time"] and a["evidence"] for a in large_project["anchors"])
                 expect(page.locator("#seqUseTimes")).to_be_enabled()
                 # One missing timestamp must disable automatic spacing for the entire sequence.
+                page.locator("#seqAnchors .seq-card").nth(19).locator("summary").first.click()
                 evidence = page.locator("#seqAnchors .seq-card").nth(19).get_by_label("Visible timestamp evidence")
                 evidence.fill("")
                 evidence.press("Tab")
@@ -328,7 +350,7 @@ def run(root):
             httpd.server_close()
             thread.join(5)
     assert all(p.read_bytes() == data for p, data in originals.items())
-    print("Real Chromium passed: native upload, drag, caption HTTP, timestamp opt-in, "
+    print("Real Chromium passed: shared family switch, transition inspector, native upload, drag, caption HTTP, timestamp opt-in, "
           "three strategies, persisted queue, native MP4 playback, guide seeking, reload, "
           "JSON export/import and 20-image batching; GPU not run.")
 
