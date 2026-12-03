@@ -7,7 +7,7 @@
   const GLOBAL="Describe consistent subject, setting, appearance and camera across these ordered images. Distinguish uncertainty; return a continuity prompt.";
   const fresh=()=>({version:1,id:uid(),name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
     anchorInstruction:ANCHOR,motionInstruction:MOTION,globalInstruction:GLOBAL,
-    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",settingsFamily:"minimax",modelSettings:{},jobs:[]});
+    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",assembleFinal:false,assemblyAudio:"silent",settingsFamily:"minimax",modelSettings:{},jobs:[]});
   const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
   const join=(...x)=>x.map(v=>String(v||"").trim()).filter(Boolean).join("\n\n");
   const pairs=p=>p.anchors.slice(0,-1).map((a,i)=>{const b=p.anchors[i+1],id=a.id+":"+b.id;return {a,b,id,prompt:p.prompts[id]||""};});
@@ -24,6 +24,9 @@
     if(!p||p.version!==1||!Array.isArray(p.anchors)||!Array.isArray(p.refs)||!p.prompts||typeof p.prompts!=="object"||
       Array.isArray(p.prompts)||!Array.isArray(p.jobs))throw Error("Invalid sequence project.");
     if(!p.id)p.id=uid();
+    if(p.assembleFinal==null)p.assembleFinal=false;
+    if(!p.assemblyAudio)p.assemblyAudio="silent";
+    if(typeof p.assembleFinal!=="boolean"||!["silent","keep"].includes(p.assemblyAudio))throw Error("Invalid pairwise assembly settings.");
     num(p.frames,2,100000,"Frames");const ids=new Set();
     for(const a of [...p.anchors,...p.refs]){
       if(!a||typeof a.id!=="string"||!/^[a-zA-Z0-9_-]+$/.test(a.id)||ids.has(a.id)||typeof a.path!=="string"||
@@ -195,6 +198,12 @@
     const modes=choices(p,L); $("seqMode").replaceChildren(...modes.map(([value,text])=>el("option",{value,text}))); $("seqMode").value=p.mode;
     syncOverride();$("seqCompose").disabled=!modes.length||independent(p.mode);$("seqOverride").disabled=!modes.length||independent(p.mode);
     $("seqMode").disabled=!modes.length;$("seqRender").disabled=!modes.length;
+    const pairwise=p.mode==="pairwise"&&!!modes.length;
+    $("seqAssemblyOpts").hidden=!pairwise;
+    $("seqAssembleFinal").checked=!!p.assembleFinal;
+    $("seqAssemblyAudio").value=p.assemblyAudio;
+    $("seqAssembleFinal").disabled=!pairwise;
+    $("seqAssemblyAudio").disabled=!pairwise||!p.assembleFinal;
     const bar=$("seqTimeline");bar.replaceChildren();
     for(const [i,a] of p.anchors.entries()){
       const n=el("button",{type:"button",class:"seq-marker"+(a.id===selected?" selected":""),text:String(i+1),title:a.name+" at frame "+a.frame,"aria-label":"Anchor "+(i+1)+" frame "+a.frame});
@@ -360,7 +369,8 @@
     if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue"),runId=uid();
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
       const snapshot={...p,jobs:[],appFamily:S.family};
-      for(const [index,j] of jobs.entries()){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label,segment_index:String(index),segment_count:String(jobs.length)},...(index===0?{snapshot}:{})});
+      const autoAssemble=!only&&p.mode==="pairwise"&&jobs.length>=2&&p.assembleFinal;
+      for(const [index,j] of jobs.entries()){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label,segment_index:String(index),segment_count:String(jobs.length),...(autoAssemble?{auto_assemble:"1",assembly_audio:p.assemblyAudio}:{})},...(index===0?{snapshot}:{})});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
         p.jobs.push({id:r.id,runId,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
       }say(jobs.length+" real Studio job(s) queued.");
@@ -485,6 +495,8 @@
     on("seqOverride","input",()=>{p.overrideAuto=false;put(p,"override",$("seqOverride").value);});
     on("seqFrames","change",()=>{const n=Number($("seqFrames").value);if(!Number.isSafeInteger(n)||n<2||n>100000||p.anchors.some(a=>a.frame>=n)){say("Enter a project length containing every anchor.",true);draw();return;}p.frames=n;save();draw();});
     on("seqMode","change",()=>{put(p,"mode",$("seqMode").value);draw();});
+    on("seqAssembleFinal","change",()=>{put(p,"assembleFinal",$("seqAssembleFinal").checked);draw();});
+    on("seqAssemblyAudio","change",()=>put(p,"assemblyAudio",$("seqAssemblyAudio").value));
     on("seqShorter","click",()=>{if(p.frames>2&&!p.anchors.some(a=>a.frame>=p.frames-1)){p.frames--;save();draw();}});
     on("seqLonger","click",()=>{if(p.frames<100000){p.frames++;save();draw();}});
     for(const [id,drop,ref] of [["seqAddAnchors","seqAnchorDrop",false],["seqAddRefs","seqRefDrop",true]]){

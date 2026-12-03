@@ -4051,6 +4051,8 @@ class Handler(BaseHTTPRequestHandler):
                                                   item_id=(qs.get("id") or [""])[0]))
         if path == "/api/studio/assemble":
             from fizgig.web import studio_assembly
+            if (qs.get("active") or ["0"])[0] == "1":
+                return self.json(studio_assembly.active())
             return self.json(studio_assembly.status((qs.get("id") or [""])[0]))
         if path == "/api/refmod/info":              # RefMod Toolkit: its choices, the desktop's last setup, presets
             from fizgig.web import refmod_studio as rms

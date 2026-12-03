@@ -17,10 +17,18 @@ from fizgig.web import studio, studio_queue
 
 _lock = threading.Lock()
 _tasks = {}
+_pending_auto = []  # CPU postprocessing, not another GPU scheduling lane
 
 
 def _snapshot(task):
     return {k: copy.deepcopy(v) for k, v in task.items() if k not in ("paths",)}
+
+
+def active():
+    """The real FFmpeg task currently running, if any, for UI status readers."""
+    with _lock:
+        task = next((t for t in _tasks.values() if t.get("status") in ("queued", "running")), None)
+        return {"task": _snapshot(task) if task else None}
 
 
 def status(task_id):
@@ -206,6 +214,73 @@ def _worker(task_id, records, paths, destination, variant, audio):
             _update(task_id, history_error="Assembly output retained but could not be indexed: " + str(exc))
             # Never mark a missing historical index as fully durable.
             _update(task_id, status="failed", error="Artifact saved" if done else error)
+        # A waiting postprocess may now start without contending for FFmpeg.
+        _drain_auto()
+
+
+def _drain_auto():
+    with _lock:
+        waiting = _pending_auto.pop(0) if _pending_auto else None
+    if waiting:
+        try:
+            auto_start(waiting)
+        except (OSError, ValueError) as exc:
+            print("[studio assembly] deferred automatic assembly:", exc, flush=True)
+
+
+def auto_start(context):
+    """Optionally assemble only after every indexed segment of this run succeeded."""
+    if context.get("auto_assemble") != "1" or context.get("strategy") != "pairwise":
+        return None
+    project_id, run_id = context.get("project_id"), context.get("run_id")
+    if not project_id or not run_id:
+        raise ValueError("Automatic assembly requires a recorded Sequence attempt.")
+    rows = studio_queue.run_records(project_id, run_id)
+    if any(r.get("kind") == "assembly" for r in rows):
+        return None  # A completed or failed assembly requires an explicit user retry.
+    sources = [r for r in rows if r.get("kind") != "assembly" and
+               (r.get("context") or {}).get("strategy") == "pairwise"]
+    try:
+        counts = {int((r.get("context") or {})["segment_count"]) for r in sources}
+        count = next(iter(counts))
+    except (KeyError, ValueError, StopIteration, TypeError):
+        return None
+    if len(counts) != 1 or count < 2 or count > 50:
+        return None
+    winners = {}
+    for r in sorted(sources, key=lambda row: float(row.get("queued_ts") or 0), reverse=True):
+        if r.get("status") == "done":
+            index = int((r.get("context") or {}).get("segment_index") or -1)
+            if 0 <= index < count and index not in winners:
+                winners[index] = r
+    if len(winners) != count:
+        return None
+    with _lock:
+        if any(t.get("status") in ("queued", "running") for t in _tasks.values()):
+            # A different CPU assembly owns FFmpeg. Preserve this run's intent
+            # and dispatch it when that task finishes, never start two encoders.
+            key = (project_id, run_id)
+            if not any((w.get("project_id"), w.get("run_id")) == key for w in _pending_auto):
+                _pending_auto.append(dict(context))
+            return {"pending": True}
+    ids = [winners[i]["id"] for i in range(count)]
+    audio = context.get("assembly_audio") or "silent"
+    try:
+        return start(ids, variant="tweaked", audio=audio)
+    except ValueError as exc:
+        if "already running" in str(exc):
+            with _lock:
+                _pending_auto.append(dict(context))
+            return {"pending": True}
+        # Make a terminal auto-start failure discoverable in the same run ledger.
+        studio_queue.record_export({
+            "id": "auto-" + uuid.uuid4().hex[:12], "kind": "assembly",
+            "status": "failed", "label": "Automatic pairwise assembly",
+            "paths": [], "error": str(exc), "source_ids": ids,
+            "context": dict(context), "queued_ts": time.time(),
+            "queued_at": time.strftime("%Y-%m-%d %H:%M"),
+            "ended_at": time.strftime("%Y-%m-%d %H:%M")})
+        return {"error": str(exc)}
 
 
 def start(ids, variant="tweaked", audio="keep"):

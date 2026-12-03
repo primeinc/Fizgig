@@ -42,6 +42,7 @@ async function run(source){
         context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise"}});
       return {task:{id:"assembly-1",status:"running"}};
     }
+    if(path==="/api/studio/assemble?active=1")return {task:null};
     if(path.startsWith("/api/studio/assemble?id="))
       return {task:{id:"assembly-1",status:"done",stage:"Verified output",progress_frames:120,progress_seconds:5}};
     if(path==="/api/studio/queue/discover"){discovered=true;return {ok:true,found:1,imported:1,truncated:false};}

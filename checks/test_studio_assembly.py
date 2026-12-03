@@ -79,6 +79,23 @@ def test_source_media_must_stay_in_studio_outputs(recorded, tmp_path):
     assert outside.read_bytes() == b"external clip"
 
 
+def test_auto_assembly_waits_for_all_segments_and_uses_exact_attempt(recorded, monkeypatch):
+    rows, _ = recorded
+    for r in rows.values():
+        r["context"]["auto_assemble"] = "1"
+        r["context"]["assembly_audio"] = "silent"
+    monkeypatch.setattr(studio_queue, "run_records", lambda p, run: list(rows.values()))
+    captured = []
+    monkeypatch.setattr(studio_assembly, "start",
+                        lambda ids, variant, audio: captured.append((ids, variant, audio)) or {"task": {"id": "auto"}})
+    rows["part2"]["status"] = "waiting"
+    ctx = rows["part0"]["context"]
+    assert studio_assembly.auto_start(ctx) is None and not captured
+    rows["part2"]["status"] = "done"
+    assert studio_assembly.auto_start(ctx)["task"]["id"] == "auto"
+    assert captured == [(["part0", "part1", "part2"], "tweaked", "silent")]
+
+
 def test_assembly_ffmpeg_contract_preserves_or_explicitly_omits_audio():
     clips = ["clip-1.mp4", "clip-2.mp4"]
     silent = studio_assembly._command("/bin/ffmpeg", clips, "/out/final.mp4", "silent")

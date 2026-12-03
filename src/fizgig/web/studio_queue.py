@@ -94,6 +94,17 @@ def history(limit=100, offset=0, project_id="", item_id=""):
                 "total": len(rows), "error": error}
 
 
+def run_records(project_id, run_id):
+    """All jobs for one Sequence attempt, without the short queue-page limit."""
+    with _lock:
+        archived = _history_records()
+        records = {r["id"]: r for r in archived}
+        records.update({r["id"]: r for r in _q["items"]})
+        return [copy.deepcopy(r) for r in records.values()
+                if (r.get("context") or {}).get("project_id") == project_id and
+                (r.get("context") or {}).get("run_id") == run_id]
+
+
 def record_export(record):
     """Index a verified Studio export without running it through GPU scheduling.
 
@@ -278,7 +289,7 @@ def add(load, render, label, lora="", model="", context=None, snapshot=None):
     if context is not None and not isinstance(context, dict):
         raise ValueError("Invalid render history context.")
     allowed = ("project_id", "project_name", "run_id", "strategy", "segment",
-               "segment_index", "segment_count", "retry_of")
+               "segment_index", "segment_count", "retry_of", "auto_assemble", "assembly_audio")
     context = {k: str((context or {}).get(k) or "")[:200] for k in allowed if (context or {}).get(k)}
     if snapshot is not None:
         if not isinstance(snapshot, dict) or snapshot.get("version") != 1 or (
@@ -412,6 +423,15 @@ def job_ended(job_id, ok, paths=None, error="", metrics=None):
             _q["items"] = [i for i in _q["items"] if i["id"] not in drop]
         _save()
     _wake.set()
+    if ok and archive_ok and it is not None and (it.get("context") or {}).get("auto_assemble") == "1":
+        # CPU assembly is triggered after the native render and after releasing
+        # the queue lock; it neither consumes the GPU scheduler nor blocks it.
+        try:
+            from fizgig.web import studio_assembly
+            studio_assembly.auto_start(dict(it["context"]))
+        except (OSError, ValueError) as exc:
+            with _lock:
+                _q["history_error"] = "Automatic assembly could not start: " + str(exc)
 
 
 def _fail(it, why):

@@ -312,6 +312,26 @@ def test_corrupt_history_refuses_to_clear_or_remove_unarchived_results(q):
     assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/finished.mp4"]
 
 
+def test_completed_pairwise_run_offers_auto_assembly_only_when_opted_in(q, monkeypatch):
+    from fizgig.web import studio_assembly
+    calls = []
+    monkeypatch.setattr(studio_assembly, "auto_start", lambda ctx: calls.append(ctx.copy()))
+    context = {"project_id": "p", "run_id": "r", "strategy": "pairwise",
+               "auto_assemble": "1", "assembly_audio": "silent",
+               "segment_count": "2"}
+    a = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}, "extra": {}},
+                         "A", context={**context, "segment_index": "0"})
+    studio_queue.job_ended(a["id"], True, ["/out/a.mp4"])
+    assert len(calls) == 1 and calls[0]["run_id"] == "r"
+    b = studio_queue.add({"family": "minimax"}, {"state": {"seed": 2}, "extra": {}},
+                         "B", context={**context, "segment_index": "1"})
+    studio_queue.job_ended(b["id"], True, ["/out/b.mp4"])
+    assert len(calls) == 2
+    c = studio_queue.add({"family": "minimax"}, {"state": {"seed": 3}, "extra": {}}, "C")
+    studio_queue.job_ended(c["id"], True, ["/out/c.mp4"])
+    assert len(calls) == 2
+
+
 def test_failed_pairwise_retry_replaces_segment_in_original_attempt(q):
     a = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}, "extra": {}},
                          "A to B", context={"project_id": "p", "run_id": "r",

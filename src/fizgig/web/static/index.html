@@ -1404,6 +1404,11 @@
               <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
               <p class="seq-note" id="seqReadiness" role="status">Select a compatible model and analyze at least two keystones.</p>
+              <div id="seqAssemblyOpts" class="seq-actions" hidden>
+                <label class="checkbox-label"><input type="checkbox" id="seqAssembleFinal"> Assemble final MP4 when all pairwise transitions finish</label>
+                <label class="seq-note" for="seqAssemblyAudio">Final audio</label><select id="seqAssemblyAudio" class="w-combo"><option value="silent">Silent</option><option value="keep">Preserve audio from every clip</option></select>
+                <p class="seq-note">Individual clips are always kept for inspection and targeted retry. Assembly is a separate FFmpeg step and does not occupy the GPU.</p>
+              </div>
               <label class="seq-field"><span>Optional window / continuation prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions." aria-describedby="seqOverrideNote"></textarea></label><p id="seqOverrideNote" class="seq-note"></p>
               <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
             </div></div>
