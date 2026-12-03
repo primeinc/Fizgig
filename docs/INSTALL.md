@@ -53,22 +53,24 @@ cd Fizgig
 **Clone it rather than downloading the ZIP:** `update_fizgig.bat` updates by pulling with git, which a ZIP install can't do.
 
 <details>
-<summary><b>Already installed from a ZIP? Fix it without starting over</b></summary>
+<summary><b>Already installed from a ZIP? Migrate without destroying it</b></summary>
 
-Open a terminal in your Fizgig folder and run:
+**Do not initialize Git and reset the existing ZIP directory.** That can overwrite
+local edits and replace files before you have identified what belongs to the app.
+
+Instead, open a terminal in the ZIP installation's *parent* directory and clone
+a fresh, separate copy of this maintained fork:
 
 ```bash
-git init
-git remote add origin https://github.com/primeinc/Fizgig.git
-git fetch --depth 1 origin master
-# WARNING: inspect and back up existing edits before replacing tracked files.
-# This destroys uncommitted changes to tracked files.
-git reset --hard FETCH_HEAD
-git branch -M master
-git branch --set-upstream-to=origin/master master
+git clone https://github.com/primeinc/Fizgig.git Fizgig-fork
+cd Fizgig-fork
 ```
 
-Your model paths, output LoRAs, caches, presets and the venv are left alone. `update_fizgig.bat` works normally from then on.
+Run the platform installer from this fresh clone, then configure the existing
+model, dataset, cache, output, and preset locations as appropriate in Preferences.
+Keep the original ZIP directory and generated media untouched until you have
+verified the new installation and imported any wanted configuration. The new
+clone supports `update_fizgig.bat` (Windows) or `./update_fizgig.sh` (Linux).
 
 </details>
 
