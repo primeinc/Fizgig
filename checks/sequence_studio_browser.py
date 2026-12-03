@@ -195,7 +195,12 @@ def run(root):
                     field = page.locator("#seqAnchors .seq-card").nth(index).get_by_label("Frame", exact=True)
                     field.fill(str(value))
                     field.press("Tab")
-                # Use real queue persistence, but no runner/worker. Check the exact payloads.
+                # Opt in through the real editor controls; native queue and FFmpeg
+                # must handle final assembly after the last segment completes.
+                page.locator("#seqAssembleFinal").check()
+                page.locator("#seqAssemblyAudio").select_option("silent")
+                assert project()["assembleFinal"] and project()["assemblyAudio"] == "silent"
+                # Use real queue persistence, but no GPU runner/worker. Check the exact payloads.
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(3)
                 expect(page.locator("#seqEditor")).to_be_enabled()
@@ -216,6 +221,8 @@ def run(root):
                     items = list(studio_queue._q["items"])
                 assert len(items) == 5
                 for item, pair in zip(items[:3], ((0, 1), (1, 2), (2, 3))):
+                    assert item["context"]["auto_assemble"] == "1"
+                    assert item["context"]["assembly_audio"] == "silent"
                     x = item["render"]["extra"]
                     assert [k["path"] for k in x["keyframes"]] == [p["anchors"][i]["path"] for i in pair]
                     assert [k["slot"] for k in x["keyframes"]] == ["first", "last"]
@@ -385,6 +392,32 @@ def run(root):
                     shutil.copyfile(fixture, clip)
                     studio_queue.job_ended(item["id"], True, [str(clip)])
                     segments.append(item["id"])
+                # Auto-assembly must begin on the server without another browser
+                # action, then emit a real, decodable MP4 and durable run record.
+                auto_id, auto = "", None
+                for _ in range(300):
+                    live = studio_assembly.active().get("task")
+                    if live:
+                        auto_id = live["id"]
+                    if not auto_id:
+                        records = studio_queue.history(project_id=items[0]["context"]["project_id"])["items"]
+                        prior = next((x for x in records if x.get("kind") == "assembly"), None)
+                        if prior:
+                            auto_id = prior["id"]
+                    if auto_id:
+                        auto = studio_assembly.status(auto_id)["task"]
+                        if auto and auto["status"] in ("done", "failed"):
+                            break
+                    time.sleep(.1)
+                assert auto and auto["status"] == "done", auto
+                assert auto["progress_frames"] > 0, auto
+                assert Path(auto["output"]).is_file()
+                for _ in range(100):
+                    if studio_queue.history(item_id=auto_id)["item"]:
+                        break
+                    time.sleep(.1)
+                assert studio_queue.history(item_id=auto_id)["item"]["kind"] == "assembly"
+                # Manual assembly stays available for explicit alternate exports.
                 assembled = studio_assembly.start(segments, variant="tweaked", audio="silent")["task"]
                 for _ in range(300):
                     assembled = studio_assembly.status(assembled["id"])["task"]
