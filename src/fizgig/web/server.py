@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -1183,6 +1184,18 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
     return notes
 
 
+def _capture_caption_selection(values, previous=None):
+    """Keep the selected named instruction with the existing run settings (not a new training preset).
+    A queue edit keeps the queued association, and a new run uses the current Captions selection.
+    """
+    values = dict(values or {})
+    if "__caption_instruction" not in values:
+        values["__caption_instruction"] = (previous.get("__caption_instruction", {"task": ""})
+                                           if previous is not None else
+                                           captions.recaption_selection(load_state().get("captions")))
+    return values
+
+
 def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None):
     """models: {pref key: path} in place of Preferences' (a run moved here trains on the files it was checked on)."""
     if family_key == refmod.KEY:
@@ -1207,6 +1220,10 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
     captioner = captioner_for(prefs)
+    caption_state = load_state().get("captions") or {}
+    selection = values.get("__caption_instruction")
+    if not isinstance(selection, dict):
+        selection = captions.recaption_selection(caption_state)
     raw_ovr = prefs.get("caption_qwen_instructions")
     inputs = form.inputs(
         desc, values, models={**{k: pref_path(prefs, k) for k in form.model_keys(desc)}, **(models or {})},
@@ -1216,8 +1233,11 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         inference_int8=str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
         captioner=captioner if captioner and os.path.isfile(captioner) else "",
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
-        caption_concept=str((load_state().get("captions") or {}).get("concept") or ""),
+        caption_concept=str(selection.get("concept", caption_state.get("concept")) or ""),
         send_only_swap=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
+    if (selection.get("task") and inputs.get("loss_watch", {}).get("recaption") and inputs.get("captioner") and
+            not launch.multi_person_on(desc, inputs) and "exhaustive" in inputs.get("recaption_tasks", ())):
+        inputs["caption_overrides"] = captions.recaption_overrides(prefs, selection.get("task"))
     # auto-recaption's trigger word per folder: a sub-folder's or another subject's own (the Captions tab's for it, else
     # the word its captions open with), never the training folder's
     trig = {launch.item_prefix(rel): subject_trigger(f, ext) for rel, f in launch.run_subfolders(desc, inputs)}
@@ -1975,7 +1995,9 @@ def _continue_run(run_id, more="", queue_ok=True, values=None, raw_wait=False):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
-    values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    values = {k: v for k, v in (values or rec.get("values") or {}).items()
+              if not str(k).startswith("__") or k == "__caption_instruction"}
+    values.setdefault("__caption_instruction", {"task": ""})
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2200,6 +2222,8 @@ def _training_waits():
 
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+    if resume or ft_continue:
+        values = _capture_caption_selection(values, previous=values or {})
     with _lock:
         if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
             return {"error": "A run is already going. Stop or pause it first."}
@@ -2318,13 +2342,14 @@ def _queue_starter(item):
         captions.when_done(lambda result, lab=item.get("lora"): webqueue.on_run_ended(result, lab, _queue_starter))
         return True, ""
     try:
-        cid = (item.get("values") or {}).get("__continue")
+        values = _capture_caption_selection(item.get("values"), previous=item.get("values") or {})
+        cid = values.get("__continue")
         with _gpu_wait_lock:
             if _gpu_wait["n"]:                   # a Resume / Continue waiting for Studio starts first
                 return False, "wait-soon: a run waiting for the GPU starts first"
-        r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"],
+        r = (_continue_run(cid, values.get("__more") or "", queue_ok=False, values=values,
                            raw_wait=True) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or "", raw_wait=True))
+             _start(item["family"], values, item.get("image_folder") or "", raw_wait=True))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -2643,6 +2668,15 @@ def run_prompts(out_dir, name) -> list:
             text = str((r.get("values") or {}).get("SAMPLE_PROMPT") or "")
             return [ln.strip() for ln in text.splitlines() if ln.strip()]
     return []
+
+
+def run_trigger(name) -> str:
+    """The trigger word the newest run of this LoRA name trained with (its recorded settings), "" for none."""
+    for r in history.runs():
+        if (r.get("lora") or "") == name:
+            t = str((r.get("values") or {}).get("CAPTION_TRIGGER_WORD") or "").strip().rstrip(",").strip()
+            return "" if t.lower() == "trigger_word" else t
+    return ""
 
 
 _SAMPLE_STAMP = re.compile(r"_e\d{6}_\d{2}_(\d{14})_\d+(?:_s\d{3})?\.\w+$")
@@ -3058,14 +3092,39 @@ def _upload_top(dest, single):
     if single:
         return dest
     root = uploads_root()
-    rel = os.path.relpath(dest, root)
+    try:
+        rel = os.path.relpath(dest, root)
+    except ValueError:                   # another drive (the training folder an upload added to)
+        return dest
     return os.path.join(root, rel.split(os.sep)[0]) if not rel.startswith("..") else dest
 
 
-def _upload_target(folder, name, single):
-    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through."""
+def training_folder_now() -> str:
+    """The training folder the page has picked (Start), as the server keeps it ("" = none)."""
+    return str(load_last_used().get("image_folder") or load_state().get("image_folder") or "")
+
+
+def _into_training(into):
+    """An upload's own folder when it adds to the training folder (#392: pictures dropped on Image Prep or Captions):
+    only the training folder picked now, and only a folder that is there."""
+    now = training_folder_now()
+    same = lambda a, b: os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+    if not (now and into and same(into, now) and os.path.isdir(now)):
+        raise ValueError("Pictures can only be added to the training folder picked on Start.")
+    return os.path.abspath(now)
+
+
+def _upload_target(folder, name, single, into=""):
+    """(name, ext, the folder it goes into, its half-written .part) - every check an upload goes through. `into`: the
+    training folder, added to (pictures, clips, songs and captions, never a zip; a different file of the same name is
+    refused, never replaced)."""
     name = _upload_name(name, "File name")
     ext = os.path.splitext(name)[1].lower()
+    if into:
+        if ext not in UPLOAD_EXTS - {".zip"}:
+            raise ValueError(f"{name}: only pictures, .mp4 clips, songs and caption files can be added here.")
+        dest = _into_training(into)
+        return name, ext, dest, os.path.join(dest, f".{name}.part")
     if single:
         if ext not in UPLOAD_FILE_EXTS:
             raise ValueError(f"{name}: not a LoRA (.safetensors), face model (.onnx), picture, clip or song.")
@@ -3080,50 +3139,74 @@ def _upload_target(folder, name, single):
     return name, ext, dest, os.path.join(dest, f".{name}.part")
 
 
-def upload_status(folder, name, single, size, mtime=None):
+def _training_upload_part(tmp, into, upload_id):
+    """A distinct partial file for every browser upload; never share one between tabs."""
+    if not into:
+        return tmp
+    if not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", upload_id or ""):
+        raise ValueError("Reload the page before uploading to the training folder.")
+    return tmp[:-5] + "." + upload_id + ".part"
+
+
+_upload_part_locks = weakref.WeakValueDictionary()
+_upload_part_locks_guard = threading.Lock()
+
+
+def _upload_part_lock(part):
+    # One lock per active upload identity, so unrelated names can upload in parallel.
+    with _upload_part_locks_guard:
+        return _upload_part_locks.setdefault(part, threading.Lock())
+
+
+def upload_status(folder, name, single, size, mtime=None, into="", upload_id=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
     the rest - or nothing."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
+    tmp = _training_upload_part(tmp, into, upload_id)
     final = os.path.join(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
-        return {"have": size, "done": True, "path": final, "folder": _upload_top(dest, single)}
+        return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
+    if into and os.path.exists(final):
+        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
     have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
     return {"have": have if have <= size else 0, "done": False}
 
 
-def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None):
-    """One piece of a file at `offset` (a big upload goes up in pieces, so a dropped connection costs one piece, not
-    the file); the last piece finishes it exactly as a whole-file upload. A piece that doesn't follow on from what
-    is here is refused with what is here, so the page carries on from there."""
-    name, ext, dest, tmp = _upload_target(folder, name, single)
+def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None, into="", upload_id=""):
+    """Write a resumable piece; into-training submissions keep isolated partial bytes."""
+    name, ext, dest, tmp = _upload_target(folder, name, single, into)
+    tmp = _training_upload_part(tmp, into, upload_id)
     os.makedirs(dest, exist_ok=True)
-    have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
-    if offset != (0 if offset == 0 else have):
-        return {"resync": have}
-    left = length
-    with open(tmp, "wb" if offset == 0 else "r+b") as f:
-        f.seek(offset)
-        f.truncate()
-        while left > 0:
-            chunk = rfile.read(min(left, 1 << 20))
-            if not chunk:
-                break
-            f.write(chunk)
-            left -= len(chunk)
-    if left:
-        return {"resync": os.path.getsize(tmp)}       # cut off mid-piece: what arrived stays, the page resends the rest
-    if offset + length < total:
-        return {"have": offset + length}
-    done = _finish_upload(name, ext, dest, tmp, single)
-    if mtime is not None and ext != ".zip":            # it keeps its own modified time, as a copied file does
-        try:
-            os.utime(os.path.join(dest, name), (mtime, mtime))
-        except OSError:
-            pass
-    return done
-
+    with _upload_part_lock(tmp):
+        final = os.path.join(dest, name)
+        if into and os.path.exists(final):
+            raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
+        have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+        if offset != (0 if offset == 0 else have):
+            return {"resync": have}
+        left = length
+        with open(tmp, "wb" if offset == 0 else "r+b") as f:
+            f.seek(offset)
+            f.truncate()
+            while left > 0:
+                chunk = rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            return {"resync": os.path.getsize(tmp)}
+        if offset + length < total:
+            return {"have": offset + length}
+        done = _finish_upload(name, ext, dest, tmp, single, into=bool(into))
+        if mtime is not None and ext != ".zip":
+            try:
+                os.utime(final, (mtime, mtime))
+            except OSError:
+                pass
+        return done
 
 def _save_upload(folder, name, rfile, length, single=False) -> dict:
     """A whole file in one request, into a folder under uploads_root() (training data), or `single`: one file into
@@ -3150,7 +3233,7 @@ def _save_upload(folder, name, rfile, length, single=False) -> dict:
     return _finish_upload(name, ext, dest, tmp, single)
 
 
-def _finish_upload(name, ext, dest, tmp, single):
+def _finish_upload(name, ext, dest, tmp, single, into=False):
     """The arrived file put in place: a zip unpacked (what it held), anything else renamed from its .part."""
     saved, skipped, replaced, badname = [], [], [], []
     if ext == ".zip" and not single:
@@ -3189,11 +3272,25 @@ def _finish_upload(name, ext, dest, tmp, single):
         finally:
             os.remove(tmp)
     else:
-        if os.path.exists(os.path.join(dest, name)):
-            replaced.append(name)
-        os.replace(tmp, os.path.join(dest, name))
+        final = os.path.join(dest, name)
+        if into:
+            # Link fails atomically if the destination already exists. The part lives in the
+            # same directory, so both names refer to the completed bytes until unlink.
+            try:
+                os.link(tmp, final)
+            except FileExistsError:
+                os.remove(tmp)
+                raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass  # the published inode is complete; stale part cleanup is best effort
+        else:
+            if os.path.exists(final):
+                replaced.append(name)
+            os.replace(tmp, final)
         saved.append(name)
-    return {"folder": _upload_top(dest, single), "saved": sorted(set(saved)), "skipped": skipped,
+    return {"folder": dest if into else _upload_top(dest, single), "saved": sorted(set(saved)), "skipped": skipped,
             "replaced": replaced,
             "badname": badname}
 
@@ -4121,7 +4218,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({**{k: it.get(k) for k in ("id", "kind", "image_folder", "lora")},
                                   "body": it.get("body") or {}})
             return self.json({**{k: it.get(k) for k in ("id", "family", "image_folder", "lora")},
-                              "values": {k: v for k, v in (it.get("values") or {}).items() if not str(k).startswith("__")},
+                              "values": {k: v for k, v in (it.get("values") or {}).items()
+                                         if not str(k).startswith("__") or k == "__caption_instruction"},
                               "continues": bool((it.get("values") or {}).get("__continue"))})
         if path == "/api/runs/loss":                 # a run's loss by step (the loss graph); live=1: the run going now
             from fizgig.training import step_log
@@ -4190,7 +4288,8 @@ class Handler(BaseHTTPRequestHandler):
                 mt = (qs.get("mtime") or [""])[0]
                 return self.json(upload_status((qs.get("folder") or [""])[0], (qs.get("name") or [""])[0],
                                                bool((qs.get("single") or [""])[0]), int((qs.get("size") or ["0"])[0]),
-                                               float(mt) if mt else None))
+                                               float(mt) if mt else None, (qs.get("into") or [""])[0],
+                                               (qs.get("upload_id") or [""])[0]))
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/upload/root":
@@ -4257,8 +4356,10 @@ class Handler(BaseHTTPRequestHandler):
                                                  (qs.get("dataset") or [""])[0]))
         if path == "/api/likeness":                 # the gallery's likeness scores (resumes the scorer)
             from fizgig.web import gallery_likeness
-            return self.json(gallery_likeness.state((qs.get("dir") or [""])[0], (qs.get("run") or [""])[0],
-                                                    (qs.get("dataset") or [""])[0]))
+            run = (qs.get("run") or [""])[0]
+            st = gallery_likeness.state((qs.get("dir") or [""])[0], run, (qs.get("dataset") or [""])[0])
+            # the epochs' likeness counts the previews whose prompt has the trigger, when only some do (#420)
+            return self.json({**st, "trigger": run_trigger(run) if run else ""})
         if path == "/api/thumb":
             p = (qs.get("path") or [""])[0]
             if os.path.splitext(p)[1].lower() not in _PIC or not os.path.isfile(p):
@@ -4628,7 +4729,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = save_chunk(g("folder"), g("name"), self.rfile, int(self.headers.get("Content-Length") or 0),
                                int(g("offset") or 0), int(g("total") or 0), single=bool(g("single")),
-                               mtime=float(g("mtime")) if g("mtime") else None)
+                               mtime=float(g("mtime")) if g("mtime") else None,
+                               into=g("into"), upload_id=g("upload_id"))
                 if d.get("saved") and g("single"):
                     d["path"] = os.path.join(d["folder"], d["saved"][0])
                 return self.json(d)
@@ -4761,6 +4863,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = form.state(desc, vals, b.get("image_folder") or "",
                                 captioner=cap if cap and os.path.isfile(cap) else "",
                                 speed_file=bool(spf and os.path.isfile(spf)),
+                                speed_missing=spf if spf and not os.path.isfile(spf) else "",
                                 checkpoint_file=bool(ckf and os.path.isfile(ckf)),
                                 base_file=pref_path(prefs, dit) if dit else "",
                                 checkpoint_path=ckf if ckf and os.path.isfile(ckf) else "",
@@ -4871,9 +4974,11 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                old = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and old is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                vals = _capture_caption_selection(vals, previous=(old.get("values") or {}) if old else None)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
@@ -4987,7 +5092,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "warnings": launch.start_checks(desc, inputs, b.get("image_folder") or "")
                                   if desc is not None and not plan.problems else []})
             if path == "/api/start":
-                fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""
+                fam, vals, folder = b.get("family", ""), _capture_caption_selection(b.get("values")), b.get("image_folder") or ""
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5619,10 +5724,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/captions/unload":
                 return self.json({"ok": captions.unload()})
             if path == "/api/captions/instruction":
-                ovr = captions.instruction_override(load_prefs(), str(b.get("key") or "custom"),
-                                                    str(b.get("text") or ""))
-                update_prefs({"caption_qwen_instructions": ovr})
-                return self.json({"ok": True})
+                # Read, validate and write under one lock: two simultaneous saves must not lose each other's changes.
+                with _lock:
+                    p = load_prefs()
+                    if b.get("action"):
+                        changes, reply = captions.change_instruction_preset(p, b)
+                    else:
+                        key = str(b.get("key") or "custom")
+                        changes = {"caption_qwen_instructions": captions.instruction_override(p, key, str(b.get("text") or ""))}
+                        reply = {"ok": True}
+                    if changes:
+                        p.update(changes)
+                        _write_json(PREFS_FILE, p)
+                return self.json(reply)
             if path == "/api/royale/render":
                 from fizgig.web import royale
                 fams = {d.key: d for d in royale.families()}
