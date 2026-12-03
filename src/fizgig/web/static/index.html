@@ -1390,7 +1390,7 @@
               <p id="seqRefHelp" class="seq-note">Reference photos do not have frame positions.</p><p class="seq-note">The VLM receives up to six reference images per transition (plus the two keystones); additional references contribute captions.</p><div id="seqRefs" class="seq-cards"></div>
             </div></div>
             <div class="section-card"><div class="card-title">Caption and infer</div><div class="card-content">
-              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqGlobalOnly">Refresh continuity</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
+              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll" title="Analyze only missing keystone captions, continuity and transition prompts. Preserve edits; no work is repeated when all outputs exist.">Analyze sequence and infer all</button><button class="btn" type="button" id="seqGlobalOnly" title="Regenerate just the global continuity prompt in overlapping batches of at most eight images. If interrupted, restore the previous continuity.">Refresh continuity</button><button class="btn" type="button" id="seqCaptionAnchors" title="Regenerate captions for every timeline keystone. Does not infer transitions.">Caption keystones</button><button class="btn" type="button" id="seqInferAll" title="Regenerate motion prompts between neighboring keystones using current captions and continuity.">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
               <label class="seq-field"><span>Global continuity prompt</span><textarea id="seqGlobal" rows="3"></textarea></label>
               <details><summary>Editable caption instructions</summary>
                 <div class="seq-actions"><button class="btn btn-sm" type="button" id="seqReanalyzeAll">Replace all existing analysis…</button></div>
@@ -1398,10 +1398,14 @@
                 <label class="seq-field"><span>Keystone analysis</span><textarea id="seqAnchorInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
+                <label class="seq-field"><span>Caption output token budget (64–2048)</span><input type="number" id="seqTokens" min="64" max="2048" step="1" value="512"></label>
+                <p class="seq-note">If a model reaches this token budget without finishing, Sequence Studio reports an error instead of silently saving incomplete output. Increase it and retry.</p>
               </details>
             </div></div>
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
-              <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
+              <div class="seq-track-label">Render strategy · choose by conditioning behavior</div>
+              <div id="seqModeChoices" class="seq-strategy-choices" role="group" aria-label="Render strategies"></div>
+              <details><summary>Advanced: native strategy selector</summary><label class="seq-field"><span>Strategy</span><select id="seqMode" disabled></select></label></details>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
               <p class="seq-note" id="seqReadiness" role="status">Select a compatible model and analyze at least two keystones.</p>
               <div id="seqAssemblyOpts" class="seq-actions" hidden>

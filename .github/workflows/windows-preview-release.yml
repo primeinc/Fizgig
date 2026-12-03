@@ -1,0 +1,57 @@
+name: Windows verified preview release
+
+on:
+  push:
+    tags:
+      - 'fizgig-preview-*'
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag points at current maintained master
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch master https://github.com/primeinc/Fizgig.git bundle-src/Fizgig
+          if ($LASTEXITCODE -ne 0) { throw "Anonymous master checkout failed" }
+          $head = (git -C bundle-src/Fizgig rev-parse HEAD).Trim()
+          if ($head -ne $env:GITHUB_SHA) { throw "Tag $env:GITHUB_SHA is not current maintained master $head" }
+      - name: Build and verify Git-aware Windows archive
+        shell: pwsh
+        run: |
+          python packaging/create_windows_bundle.py bundle-src/Fizgig dist/Fizgig-Windows-Installer.zip
+          if ($LASTEXITCODE -ne 0) { throw "Archive integrity verification failed" }
+          $hash = (Get-FileHash dist/Fizgig-Windows-Installer.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash *Fizgig-Windows-Installer.zip" | Set-Content dist/Fizgig-Windows-Installer.zip.sha256 -Encoding ascii
+      - name: Publish preview only after all verification gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $notes = @'
+          PREVIEW SOURCE/INSTALLER BUNDLE FOR WINDOWS
+          This download contains Fizgig source, the existing Windows installer,
+          and credential-free, update-capable Git metadata from the maintained
+          primeinc/Fizgig master revision named by this tag.
+          It is NOT a compiled stand-alone EXE. Requires Python, Git, supported
+          GPU drivers, dependencies and model downloads on the destination PC.
+          This is a preview: actual H3/Qwen3-VL workstation inference and
+          model-output quality remain UNVERIFIED until a hardware acceptance run.
+          The source keystone media and generated output folders are not bundled.
+          '@
+          $notes | Set-Content release-notes.md -Encoding utf8
+          gh release view $env:GITHUB_REF_NAME --repo primeinc/Fizgig *> $null
+          if ($LASTEXITCODE -eq 0) { throw "Tag already has a release. Refuse to overwrite assets." }
+          gh release create $env:GITHUB_REF_NAME dist/Fizgig-Windows-Installer.zip dist/Fizgig-Windows-Installer.zip.sha256 --repo primeinc/Fizgig --verify-tag --prerelease --latest=false --title "Fizgig Windows preview $env:GITHUB_REF_NAME" --notes-file release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw "Preview release publication failed" }
+          $published = gh release view $env:GITHUB_REF_NAME --repo primeinc/Fizgig --json assets,isPrerelease,tagName | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or !$published.isPrerelease -or $published.assets.Count -ne 2) { throw "Published release contents or prerelease state did not verify" }
+          $names = @($published.assets | ForEach-Object { $_.name } | Sort-Object)
+          if ("Fizgig-Windows-Installer.zip" -notin $names -or "Fizgig-Windows-Installer.zip.sha256" -notin $names) { throw "Published archive or checksum asset missing" }

@@ -7,7 +7,7 @@
   const GLOBAL="Describe consistent subject, setting, appearance and camera across these ordered images. Distinguish uncertainty; return a continuity prompt.";
   const fresh=()=>({version:1,id:uid(),name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
     anchorInstruction:ANCHOR,motionInstruction:MOTION,globalInstruction:GLOBAL,
-    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",assembleFinal:false,assemblyAudio:"silent",settingsFamily:"minimax",modelSettings:{},jobs:[]});
+    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",assembleFinal:false,assemblyAudio:"silent",captionTokens:512,canvasManual:false,settingsFamily:"minimax",modelSettings:{},jobs:[]});
   const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
   const join=(...x)=>x.map(v=>String(v||"").trim()).filter(Boolean).join("\n\n");
   const pairs=p=>p.anchors.slice(0,-1).map((a,i)=>{const b=p.anchors[i+1],id=a.id+":"+b.id;return {a,b,id,prompt:p.prompts[id]||""};});
@@ -26,6 +26,10 @@
     if(!p.id)p.id=uid();
     if(p.assembleFinal==null)p.assembleFinal=false;
     if(!p.assemblyAudio)p.assemblyAudio="silent";
+    if(p.captionTokens==null)p.captionTokens=512;
+    if(p.canvasManual==null)p.canvasManual=false;
+    if(typeof p.canvasManual!=="boolean")throw Error("Invalid canvas preference.");
+    num(p.captionTokens,64,2048,"Caption output tokens");
     if(typeof p.assembleFinal!=="boolean"||!["silent","keep"].includes(p.assemblyAudio))throw Error("Invalid pairwise assembly settings.");
     num(p.frames,2,100000,"Frames");const ids=new Set();
     for(const a of [...p.anchors,...p.refs]){
@@ -89,11 +93,25 @@
   const nativePair=(want,g)=>Math.max(nativeMin(g),nearest(want,g));
   const maxSteps=L=>Math.max(40,L.base_steps||0);
   const cfgFor=(p,L)=>p.turbo>0&&L.speed_available!==false?L.cfg_fast:L.cfg_full;
-  const settingsKeys=["width","height","steps","turbo","seed","mode","piece","base","checkpoint","lora","scale","sound","negative","override","overrideAuto"];
+  const settingsKeys=["width","height","canvasManual","steps","turbo","seed","mode","piece","base","checkpoint","lora","scale","sound","negative","override","overrideAuto"];
+  // Match a source image using the dimensions actually advertised by this model.
+  // Prefer aspect match; use area only to resolve near-equivalent candidates.
+  function fitCanvas(ratio,L,p){
+    if(!Number.isFinite(ratio)||ratio<=0||!L?.dims?.length)return null;
+    const edge=L.clip?.edge_multiple||32, vals=[...new Set(L.dims.map(Number))]
+      .filter(n=>Number.isSafeInteger(n)&&n>=edge&&n<=4096&&n%edge===0);
+    let best=null, score=Infinity, area=Math.max(1,p.width*p.height);
+    for(const w of vals)for(const h of vals){
+      const mismatch=Math.abs(Math.log((w/h)/ratio));
+      const cost=mismatch+Math.abs(Math.log(w*h/area))*.02;
+      if(cost<score){score=cost;best={width:w,height:h};}
+    }
+    return best;
+  }
   function modelSettings(p,L){
     if(p.settingsFamily!==L.key){
       p.modelSettings={...p.modelSettings,[p.settingsFamily]:Object.fromEntries(settingsKeys.map(k=>[k,p[k]]))};
-      const defaults={width:Number(L.size[0]),height:Number(L.size[1]),steps:L.speed_available===false?L.base_steps:(L.steps||L.base_steps),
+      const defaults={width:Number(L.size[0]),height:Number(L.size[1]),canvasManual:false,steps:L.speed_available===false?L.base_steps:(L.steps||L.base_steps),
         turbo:L.speed_available===false?0:(L.speed_strength??0),seed:42,mode:"pairwise",piece:L.pieces||0,base:L.bases[0]||"",
         checkpoint:L.models[0]||"",lora:"",scale:L.default_strength||1,sound:false,
         negative:L.negative_default||"",override:"",overrideAuto:false};
@@ -194,8 +212,14 @@
   function lock(on,kind){busy=on;$("seqEditor").disabled=on;$("seqCancel").hidden=!on||kind!=="caption";}
   function timing(){const s=suggest(p);$("seqUseTimes").disabled=!s||busy;$("seqTimeNote").textContent=s?"Every keystone has ordered, plausible timestamps and claimed evidence. Review before applying.":"Manual timing. Timestamp suggestions require complete, ordered dates and times with visible evidence for every keystone.";}
   function draw(){
+    $("seqTokens").value=p.captionTokens;
     for(const [id,k] of [["seqName","name"],["seqFrames","frames"],["seqMode","mode"],["seqGlobal","global"],["seqOverride","override"],["seqAnchorInstruction","anchorInstruction"],["seqMotionInstruction","motionInstruction"],["seqGlobalInstruction","globalInstruction"]])$(id).value=p[k];
     const modes=choices(p,L); $("seqMode").replaceChildren(...modes.map(([value,text])=>el("option",{value,text}))); $("seqMode").value=p.mode;
+    const strategyDescriptions={pairwise:"Generate each neighboring interval with both endpoints conditioned. Optional final assembly.",forward:"Generate forward from each starting photo; later photos are comparison only.",reference:"Use untimed appearance references plus text; keystone times do not constrain the render.",window:"Render all timed anchors together in a model-native window; text shares one embedding.",continuation:"Generate consecutive native pieces with timed prompts; short intervals may be skipped."};
+    $("seqModeChoices").replaceChildren(...modes.map(([value,label])=>el("button",{
+      type:"button",class:"seq-strategy"+(p.mode===value?" selected":""),"aria-pressed":String(p.mode===value),
+      disabled:busy,onclick:()=>{p.mode=value;save();draw();}
+    },el("strong",{text:label}),el("span",{class:"seq-note",text:strategyDescriptions[value]}))));
     syncOverride();$("seqCompose").disabled=!modes.length||independent(p.mode);$("seqOverride").disabled=!modes.length||independent(p.mode);
     $("seqMode").disabled=!modes.length;$("seqRender").disabled=!modes.length;
     const pairwise=p.mode==="pairwise"&&!!modes.length;
@@ -276,7 +300,18 @@
       speed.value=p.turbo;speed.disabled=L.speed_available===false;
       speed.addEventListener("change",()=>{const next=Number(speed.value),was=p.turbo>0;put(p,"turbo",next);if(was!==(next>0))put(p,"steps",next>0?(L.steps||p.steps):(L.base_steps||p.steps));draw();});
       const dimensions=k=>{const edge=L.clip.edge_multiple||32, values=[...new Set([...L.dims.filter(v=>Number(v)%edge===0),String(p[k])])], n=el("select",{},values.map(v=>el("option",{value:v,text:v+" px"})));
-        n.value=String(p[k]);n.addEventListener("change",()=>put(p,k,Number(n.value)));return n;};
+        n.value=String(p[k]);n.addEventListener("change",()=>{p.canvasManual=true;put(p,k,Number(n.value));});return n;};
+      const ratioBtn=btn("Match first keystone aspect",()=>{
+        if(!p.anchors.length){say("Add a keystone before matching aspect.",true);return;}
+        if(typeof Image!=="function"){say("Image dimensions unavailable in this browser.",true);return;}
+        const img=new Image();img.onload=()=>{
+          const chosen=fitCanvas(img.naturalWidth/img.naturalHeight,L,p);
+          if(!chosen){say("No supported canvas sizes advertised by this model.",true);return;}
+          Object.assign(p,chosen,{canvasManual:true});save();draw();say("Canvas set to "+chosen.width+" × "+chosen.height+".");
+        };
+        img.onerror=()=>say("Cannot inspect the first keystone image.",true);
+        img.src=thumb(p.anchors[0]);
+      },!p.anchors.length);
       const lora=el("span",{class:"seq-actions"},el("span",{class:"seq-note",text:p.lora||"Base model (no LoRA)"}),
         btn("Choose…",()=>pick(p.lora||loraStart(),false,path=>{put(p,"lora",path);draw();})),
         btn("Clear",()=>{put(p,"lora","");draw();},!p.lora));
@@ -284,6 +319,7 @@
         ...(L.models.length?[field("Checkpoint",select("checkpoint",L.models,true))]:[]),
         ...(L.bases.length?[field("Base",select("base",L.bases))]:[]),
         field("Width",dimensions("width")),field("Height",dimensions("height")),
+        field("Source aspect",ratioBtn),
         setting("Steps","steps","number",{min:1,max:maxSteps(L)}),
         ...(L.speed_label?[field(L.speed_label+" LoRA · "+(L.speed_available===false?"not configured":Number(p.turbo).toFixed(2)),speed)]:[]),
         setting("Seed (0 = random)","seed","number",{min:0}),field("Primary LoRA",lora),
@@ -319,6 +355,16 @@
       if(!r.ok||!r.data.path)throw Error(r.data.error||"No upload path.");
       const a={id:uid(),name:f.name,path:r.data.path,caption:"",time:"",evidence:""};
       if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,a.frame+1);p.anchors.push(a);}
+      // First keystone defaults to the closest native canvas aspect, where the
+      // browser can inspect the local source. Later uploads never undo manual edits.
+      if(!ref&&p.anchors.length===1&&L&&!p.canvasManual&&typeof createImageBitmap==="function"){
+        try{
+          const bitmap=await createImageBitmap(f);
+          const target=fitCanvas(bitmap.width/bitmap.height,L,p);
+          bitmap.close?.();
+          if(target)Object.assign(p,target);
+        }catch(_){/* Preserve existing canvas and allow manual Match aspect. */}
+      }
       count++;save();draw();
     }catch(e){failures.push(f.name+": "+e.message);}}say(count+" uploaded. "+failures.join("; "),!!failures.length);}
     finally{lock(false);meter("seqTaskProgress",0,1,false);draw();}
@@ -327,13 +373,13 @@
     if(!["loading","running"].includes(r.status)){const e=Error(r.error||"Caption "+r.status+".");e.terminal=true;e.status=r.status;throw e;}
     say("Qwen3-VL "+r.status+"…");await new Promise(r=>setTimeout(r,1000));}}
   function body(t){
-    if(t.kind==="anchor")return {paths:[t.a.path],instruction:p.anchorInstruction,max_tokens:512};
-    if(t.kind==="ref")return {paths:[t.a.path],instruction:"Describe this appearance reference only. Do not infer capture time.",max_tokens:384};
-    if(t.kind==="global")return {paths:t.anchors.map(a=>a.path),instruction:p.globalInstruction,max_tokens:512};
+    if(t.kind==="anchor")return {paths:[t.a.path],instruction:p.anchorInstruction,max_tokens:p.captionTokens};
+    if(t.kind==="ref")return {paths:[t.a.path],instruction:"Describe this appearance reference only. Do not infer capture time.",max_tokens:p.captionTokens};
+    if(t.kind==="global")return {paths:t.anchors.map(a=>a.path),instruction:p.globalInstruction,max_tokens:p.captionTokens};
     const refs=p.refs.slice(0,6),instruction=join(p.motionInstruction,"Interval: "+((t.b.frame-t.a.frame)/g().fps).toFixed(3)+" seconds.","Continuity: "+p.global,
         "Start: "+(t.a.caption||""),"End: "+(t.b.caption||""),...p.refs.map((r,i)=>"Reference "+(i+1)+(i<6?" (image supplied)":" (caption only)")+": "+(r.caption||"")));
     if(instruction.length>12000)throw Error("Transition instruction is "+instruction.length+" characters; 12000 max. Shorten it or edit the advanced caption instructions. Nothing was submitted.");
-    return {paths:[t.a.path,t.b.path,...refs.map(x=>x.path)],max_tokens:512,instruction};
+    return {paths:[t.a.path,t.b.path,...refs.map(x=>x.path)],max_tokens:p.captionTokens,instruction};
   }
   function apply(t,text){const a=[...p.anchors,...p.refs].find(x=>x.id===t.anchor);if(t.kind==="anchor"&&a)Object.assign(a,parse(text));
     else if(t.kind==="ref"&&a)a.caption=text;else if(t.kind==="global")p.global=t.append?join(p.global,text):text;else if(t.kind==="transition")p.prompts[t.transition]=text;}
@@ -345,7 +391,10 @@
     if(busy)return;
     if(!tasks.length){say("Analysis already complete. Existing captions, transition prompts and manual edits were retained.");return;}
     if(p.pending){await recover();if(p.pending)return;}
-    lock(true,"caption");cancelled=false;let completed=0;meter("seqTaskProgress",0,tasks.length,true);
+    lock(true,"caption");cancelled=false;let completed=0, completedGlobals=0, failureReason="";
+    const totalGlobals=tasks.filter(t=>t.kind==="global").length, previousGlobal=p.global;
+    if(totalGlobals){p.globalRecoveryOriginal=previousGlobal;save();}
+    meter("seqTaskProgress",0,tasks.length,true);
     try{
       const st=await api("/api/studio/status"),q=await api("/api/studio/queue");
       if(st.state!=="idle"&&!st.rendering&&!st.worker_busy&&!q.job&&(!q.left||q.paused)){
@@ -354,15 +403,40 @@
         const r=await api("/api/captions/sequence",body(t));if(!r.id)throw Error(r.error||"Caption not accepted.");
         captionID=r.id;p.pending={id:r.id,kind:t.kind,anchor:t.a&&t.a.id,transition:t.id,append:!!t.append};save();
         if(cancelled)await cancelCurrent(r.id); // cancel requested while the POST was in flight
-        apply(p.pending,await wait(r.id));delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
+        apply(p.pending,await wait(r.id));if(t.kind==="global")completedGlobals++;
+        delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
       }say(cancelled?"Caption batch stopped.":"Caption batch finished.");
-    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";lock(false);if(cancelled||completed<tasks.length)meter("seqTaskProgress",0,1,false);draw();}
+    }catch(e){failureReason=e.message;if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{
+      if(totalGlobals){
+        // A cancelled/interrupted multi-request refresh is never allowed to
+        // replace the user's prior continuity with half a generated answer.
+        if(completedGlobals<totalGlobals){
+          p.global=previousGlobal;
+          if(!p.pending||p.pending.kind!=="global")delete p.globalRecoveryOriginal;
+          if(completedGlobals>0) say("Continuity refresh incomplete"+(failureReason?": "+failureReason:cancelled?": cancelled":"")+"; previous continuity restored. Retry to regenerate every batch.",true);
+        }else delete p.globalRecoveryOriginal;
+        save();
+      }
+      captionID="";lock(false);if(cancelled||completed<tasks.length)meter("seqTaskProgress",0,1,false);draw();
+    }
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;cancelled=false;lock(true,"caption");captionID=t.id;
-    try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
+    try{
+      const response=await wait(t.id);
+      if(t.kind==="global"&&Object.hasOwn(p,"globalRecoveryOriginal")){
+        p.global=p.globalRecoveryOriginal;delete p.globalRecoveryOriginal;
+        say("Recovered the interrupted request. Previous continuity retained because later batches were not completed; refresh again.",true);
+      }else apply(t,response);
+      delete p.pending;if(t.kind!=="global")say("Recovered caption.");
+    }catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
+  // Adjacent requests overlap one anchor without exceeding eight images.
+  function globalTasks(){const tasks=[];for(let i=0;i<p.anchors.length;i+=7)
+    tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
+    return tasks;
+  }
   function allTasks(force=false){const tasks=p.anchors.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"anchor",a}))
       .concat(p.refs.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"ref",a})));
-    if(force||!p.global.trim())for(let i=0;i<p.anchors.length;i+=7)tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
+    if(force||!p.global.trim())tasks.push(...globalTasks());
     return tasks.concat(pairs(p).filter(t=>force||!t.prompt.trim()).map(t=>({kind:"transition",...t})));
   }
   async function submit(only){
@@ -488,10 +562,19 @@
   }
   function wire(){
     if(wired||!$("seqEditor"))return;wired=true;
-    try{const raw=localStorage.getItem(KEY);if(raw)p=validate({...fresh(),...JSON.parse(raw)});}catch(e){say("Cannot restore project: "+e.message,true);}
+    try{
+      const raw=localStorage.getItem(KEY);if(raw)p=validate({...fresh(),...JSON.parse(raw)});
+      if(Object.hasOwn(p,"globalRecoveryOriginal")&&!p.pending){
+        p.global=p.globalRecoveryOriginal;delete p.globalRecoveryOriginal;save();
+      }
+    }catch(e){say("Cannot restore project: "+e.message,true);}
     const on=(id,evt,fn)=>$(id).addEventListener(evt,fn);
     for(const [id,k] of [["seqName","name"],["seqGlobal","global"],["seqAnchorInstruction","anchorInstruction"],["seqMotionInstruction","motionInstruction"],["seqGlobalInstruction","globalInstruction"]])
       on(id,"input",()=>put(p,k,$(id).value));
+    on("seqTokens","change",()=>{const n=Number($("seqTokens").value);
+      if(!Number.isSafeInteger(n)||n<64||n>2048){say("Caption output tokens must be 64 to 2048.",true);draw();return;}
+      put(p,"captionTokens",n);
+    });
     on("seqOverride","input",()=>{p.overrideAuto=false;put(p,"override",$("seqOverride").value);});
     on("seqFrames","change",()=>{const n=Number($("seqFrames").value);if(!Number.isSafeInteger(n)||n<2||n>100000||p.anchors.some(a=>a.frame>=n)){say("Enter a project length containing every anchor.",true);draw();return;}p.frames=n;save();draw();});
     on("seqMode","change",()=>{put(p,"mode",$("seqMode").value);draw();});
@@ -506,7 +589,7 @@
     on("seqRecover","click",()=>recover());
     on("seqCaptionAll","click",()=>caption(allTasks()));
     on("seqReanalyzeAll","click",()=>{if(confirm("Replace existing captions, global continuity and transition prompts? This includes manual edits."))caption(allTasks(true));});
-    on("seqGlobalOnly","click",()=>caption(p.anchors.length?[{kind:"global",anchors:p.anchors,append:false}]:[]));
+    on("seqGlobalOnly","click",()=>caption(globalTasks()));
     on("seqCaptionAnchors","click",()=>caption(p.anchors.map(a=>({kind:"anchor",a}))));
     on("seqInferAll","click",()=>caption(pairs(p).map(t=>({kind:"transition",...t}))));
     on("seqCancel","click",async()=>{cancelled=true;say("Cancellation requested.");if(captionID)await cancelCurrent(captionID);});
@@ -532,5 +615,5 @@
     return true;
   }
   function modelChanging(){if(wired){++layoutEpoch;L=null;draw();}}
-  window.FizgigSequenceStudio=Object.freeze({wire,open,restore,modelChanging,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
+  window.FizgigSequenceStudio=Object.freeze({wire,open,restore,modelChanging,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings,fitCanvas})});
 })();

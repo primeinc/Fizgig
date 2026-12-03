@@ -29,7 +29,7 @@ async function run(source) {
   const layout={key:"minimax",name:"MiniMax H3",clip:{offset:5,step:17,fps:24,max:124,edge_multiple:32},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false,frame_slots:["first","last"],indexed_guides:true,pieces:124,size:["640","768"],dims:["640","768"],steps:6,base_steps:20,speed_strength:.75,speed_label:"Turbo",speed_available:true,cfg_fast:1,cfg_full:1};
   const vimoo={key:"vimoo",name:"Vimoo 1.0 Lite",clip:{offset:1,step:4,fps:24,max:241,edge_multiple:32},models:[],bases:[],references:{},sound:false,frame_slots:["first"],indexed_guides:false,pieces:0,size:["832","480"],dims:["480","832"],steps:12,base_steps:50,speed_strength:1,speed_label:"Distilled",speed_available:true,cfg_fast:1,cfg_full:4,negative_default:"blurry"};
   const S={family:"minimax"};
-  let failPoll=false, serial=0, holdCaption=false, releaseCaption=null, workerProgress=null;
+  let failPoll=false, rejectSecondGlobal=false, serial=0, holdCaption=false, releaseCaption=null, workerProgress=null;
   const cancelledCaptions=new Set();
   const q=()=>({items:queued.map(j=>({...j})),paused:false,reason:"",waiting:"",left:queued.filter(j=>j.status==="waiting").length,job:""});
   async function api(path,body) {
@@ -39,6 +39,8 @@ async function run(source) {
     if(path==="/api/studio/queue")return q();
     if(path.startsWith("/api/studio/runs?id="))return {item:null,error:"No archived item in test fixture."};
     if(path==="/api/captions/sequence") {
+      check(body.paths.length>=1&&body.paths.length<=8,"Caption POST respects native 8-image limit");
+      if(rejectSecondGlobal&&body.paths[0]==="/uploads/extra2.png"){rejectSecondGlobal=false;throw Error("simulated second-batch failure");}
       const id="caption"+(++serial);
       const a=body.paths[0].split("/").pop();
       let text;
@@ -231,6 +233,28 @@ async function run(source) {
   eq(offGrid.frames,141,"Round up native window without editing project timing");
   eq(offGrid.indices,project().anchors.map(a=>a.frame),"Joint window preserves every requested anchor index");
   await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");
+  // Standalone continuity refresh must respect the same worker limit as Analyze All.
+  await $("seqAnchorDrop").fire("drop",{dataTransfer:{files:Array.from({length:7},(_,i)=>({name:"extra"+i+".png",size:100}))},preventDefault(){}});await idle();
+  eq(project().anchors.length,11,"Regression fixture contains more than 8 keystones");
+  $("seqTokens").value="1024";await $("seqTokens").fire("change");
+  eq(project().captionTokens,1024,"Adjustable caption budget persisted");
+  eq(C.fitCanvas(1.8,layout,project()),{width:768,height:640},"Closest native landscape canvas selected");
+  eq(C.fitCanvas(.6,layout,project()),{width:640,height:768},"Closest native portrait canvas selected");
+  const globalStart=calls.length;await $("seqGlobalOnly").click();await idle();
+  const globalCalls=calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").map(c=>c.body.paths);
+  eq(globalCalls.map(a=>a.length),[7,5],"Standalone global refresh batches at server limit");
+  check(calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").every(c=>c.body.max_tokens===1024),"Configured token budget reaches native worker");
+  eq(globalCalls[0].at(-1),globalCalls[1][0],"Global batches overlap by one anchor");
+  eq(globalCalls.flat().filter((p,i,all)=>i===0||p!==all[i-1]).length,11,"Every keystone is included once in order");
+  // A second-batch transport failure cannot overwrite manual continuity.
+  $("seqGlobal").value="Manual continuity baseline";await $("seqGlobal").fire("input");
+  rejectSecondGlobal=true;
+  await $("seqGlobalOnly").click();await idle();
+  eq(project().global,"Manual continuity baseline","Failure on second continuity batch restores manual prior version");
+  check(!Object.hasOwn(project(),"globalRecoveryOriginal")&&!project().pending,"Failed request clears rollback state");
+  check($("seqStatus").textContent.includes("previous continuity restored")&&$("seqStatus").textContent.includes("simulated second-batch failure"),"UI retains original failure and reports continuity rollback");
+  await $("seqGlobalOnly").click();await idle();
+  check(!Object.hasOwn(project(),"globalRecoveryOriginal"),"Successful refresh clears rollback state");
   return checks;
 }
 

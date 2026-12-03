@@ -27,6 +27,10 @@ def test_order_and_path_validation(tmp_path):
     for bad in [[a, outside], [], [a] * 9, [str(root / "missing.png")]]:
         with pytest.raises(ValueError):
             caption_inputs({**body, "paths": bad}, root)
+    assert caption_inputs({**body, "max_tokens": 2048}, root)[2] == 2048
+    for bad_tokens in [63, 2049, 256.5, True]:
+        with pytest.raises(ValueError):
+            caption_inputs({**body, "max_tokens": bad_tokens}, root)
     with pytest.raises(ValueError):
         result_path(root, "../outside")
 
@@ -121,6 +125,9 @@ def test_sequence_preserves_structured_model_output(tmp_path):
     ordinary = cap.caption(Image.open(a), CaptionRequest(instruction="Describe."))
     assert ordinary.text == _strip_caption_preamble(" ".join(raw.split()).strip())
     assert ordinary.text != raw
+    # Sequence results must fail, not silently save, if the model uses its entire budget.
+    with pytest.raises(ValueError, match="reached its 1-token output budget"):
+        cap.caption(Image.open(a), CaptionRequest(instruction="Describe.", max_new_tokens=1, preserve_raw=True))
 
 
 def test_result_atomic_and_missing(tmp_path):

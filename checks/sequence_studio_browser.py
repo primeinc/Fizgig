@@ -204,14 +204,15 @@ def run(root):
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(3)
                 expect(page.locator("#seqEditor")).to_be_enabled()
-                page.locator("#seqMode").select_option("window")
+                page.locator("#seqModeChoices .seq-strategy").filter(has_text="One multi-anchor window").click()
+                assert page.locator("#seqModeChoices .seq-strategy.selected").get_attribute("aria-pressed") == "true"
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(4)
                 expect(page.locator("#seqEditor")).to_be_enabled()
-                page.locator("#seqMode").select_option("window")
+                page.locator("#seqModeChoices .seq-strategy").filter(has_text="One multi-anchor window").click()
                 page.locator("#seqCompose").click()
                 assert "From 0.000s to 0.917s:" in page.locator("#seqOverride").input_value()
-                page.locator("#seqMode").select_option("continuation")
+                page.locator("#seqModeChoices .seq-strategy").filter(has_text="Multi-anchor continuation").click()
                 assert "0.917s:" in page.locator("#seqOverride").input_value()
                 assert "From 0.000s" not in page.locator("#seqOverride").input_value()
                 page.locator("#seqRender").click()
@@ -333,6 +334,11 @@ def run(root):
                 # The existing Qwen captioner admits at most eight images per request.
                 page.locator("#seqNew").click()
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(0)
+                # A deliberate canvas choice before uploading photos must not be
+                # silently replaced by automatic first-keystone aspect fitting.
+                page.locator("#seqSettings label").filter(has_text="Width").locator("select").select_option("768")
+                page.locator("#seqSettings label").filter(has_text="Height").locator("select").select_option("640")
+                assert project()["canvasManual"] is True
                 large = root / "twenty"
                 large.mkdir()
                 many = []
@@ -346,6 +352,13 @@ def run(root):
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(20, timeout=30000)
                 expect(page.locator("#seqEditor")).to_be_enabled()
                 before = project()
+                assert (before["width"], before["height"]) == (768, 640)
+                # The explicit Match control may override a manual size, but
+                # uploading itself must never override the user's dimensions.
+                page.locator("#seqSettings button").filter(has_text="Match first keystone aspect").click()
+                expect(page.locator("#seqSettings label").filter(has_text="Width").locator("select")).to_have_value("640")
+                expect(page.locator("#seqSettings label").filter(has_text="Height").locator("select")).to_have_value("768")
+                assert project()["canvasManual"] is True
                 assert [a["name"] for a in before["anchors"]] == [photo.name for photo in many]
                 assert [a["frame"] for a in before["anchors"]] == list(range(0, 20 * 21, 21))
                 expect(page.locator("#seqUseTimes")).to_be_disabled()
@@ -369,6 +382,22 @@ def run(root):
                 assert [paths for paths, prompt in batch_calls if '"capture_time"' in prompt] == [[p] for p in ordered]
                 global_calls = [paths for paths, prompt in batch_calls if prompt == large_project["globalInstruction"]]
                 assert global_calls == [ordered[:7], ordered[6:14], ordered[13:20]]
+                # Standalone Refresh continuity is the user-facing failure path
+                # that previously sent all 20 images to the eight-image worker.
+                standalone_start = len(calls)
+                prior_continuity = project()["global"]
+                page.locator("#seqGlobalOnly").click()
+                # A stale "Caption batch finished" from the prior Analyze All is
+                # NOT proof that this fresh three-request refresh completed.
+                page.wait_for_function(
+                    "() => { const bar = document.querySelector('#seqTaskProgress');"
+                    " return bar && bar.max === 3 && bar.value === 3; }", timeout=30000)
+                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=5000)
+                standalone = calls[standalone_start:]
+                assert [paths for paths, prompt in standalone] == [ordered[:7], ordered[6:14], ordered[13:20]], standalone
+                assert all(prompt == large_project["globalInstruction"] for paths, prompt in standalone)
+                assert len(project()["global"]) >= len(prior_continuity)
+
                 motion_calls = [paths for paths, prompt in batch_calls if prompt.startswith("First two images")]
                 assert motion_calls == [ordered[i:i+2] for i in range(19)]
                 assert len(large_project["prompts"]) == 19
@@ -438,6 +467,19 @@ def run(root):
                 outputs_tab.evaluate("(e) => { e.closest('details').open=true; }")
                 outputs_tab.click()
                 expect(page.locator("#studioRunsList")).to_contain_text("Assembled pairwise", timeout=15000)
+                # A brand-new project with no user canvas selection should
+                # automatically match its first landscape keystone.
+                tab.evaluate("(e) => { e.closest('details').open=true; }")
+                tab.click()
+                page.locator("#seqNew").click()
+                landscape = source / "landscape.png"
+                Image.new("RGB", (96, 80), (24, 70, 120)).save(landscape)
+                originals[landscape] = landscape.read_bytes()
+                page.locator("#seqAddAnchors").set_input_files(str(landscape))
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(1)
+                expect(page.locator("#seqSettings label").filter(has_text="Width").locator("select")).to_have_value("768")
+                expect(page.locator("#seqSettings label").filter(has_text="Height").locator("select")).to_have_value("640")
+                assert project()["canvasManual"] is False
                 assert not errors, errors
                 browser.close()
         finally:

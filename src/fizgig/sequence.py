@@ -35,8 +35,8 @@ def caption_inputs(body, upload_root):
     if not isinstance(instruction, str) or not instruction.strip() or len(instruction) > 12000:
         raise ValueError("Enter a caption instruction of at most 12000 characters.")
     tokens = body.get("max_tokens", 384)
-    if type(tokens) is not int or not 1 <= tokens <= 512:
-        raise ValueError("Caption token limit must be an integer from 1 to 512.")
+    if type(tokens) is not int or not 64 <= tokens <= 2048:
+        raise ValueError("Caption token limit must be an integer from 64 to 2048.")
     return out, instruction.strip(), tokens
 
 

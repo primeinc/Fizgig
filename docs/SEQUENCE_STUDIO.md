@@ -8,7 +8,7 @@ Use the normal Fizgig installation and launch procedure on the current `master` 
 
 1. Drop four ordered photographs in Timeline keystones; drop unrelated appearance guides in References instead.
 2. Set the project timeline to 124 frames, then set keystone indices to 0, 22, 57 and 123 (24 FPS). The last index is 123, not 124. Drag the timeline markers or type frame/second values. Reorder photo cards without changing the time slots.
-3. Click Analyze sequence and infer all. The button skips already-completed captions, continuity and transition prompts, preserving manually edited text. Use **Replace all existing analysis** in the advanced caption-instructions fold only when deliberately regenerating those outputs, or **Refresh continuity** to update that section alone. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Select a transition in the aligned transition track to inspect and edit its motion prompt; expand a keystone’s metadata to see observed captions and capture evidence. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
+3. Click Analyze sequence and infer all. The button skips already-completed captions, continuity and transition prompts, preserving manually edited text. Use **Replace all existing analysis** in the advanced caption-instructions fold only when deliberately regenerating those outputs, or **Refresh continuity** to update that section alone. Refresh continuity batches more than eight keystones into overlapping, ordered native requests; a failed or cancelled refresh preserves the previous continuity text rather than publishing a partial rewrite. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Select a transition in the aligned transition track to inspect and edit its motion prompt; expand a keystone’s metadata to see observed captions and capture evidence. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
 4. Start with the standard first/last checkpoint, 640x768, a fixed seed and 6 steps. Queue pairwise clips. Each native clip length is displayed; pairwise duration can differ from the requested interval because of H3's grid. Compare individual clips in Experiment results or open **Runs & outputs → Studio & Sequence renders** for durable project/attempt history and side-by-side saved video comparison. Click a result’s source-keystone thumbnail to pause the player inside the intended guide frame; the thumbnail is the original input, not a claim that inference matched it.
 5. Switch to One multi-anchor window with the same guides and seed. Leave the override empty to compile the per-transition prompts. The linked preview updates with strategy, timing, and prompt edits; editing it turns it into a manual override. A single window has one text embedding, not independently masked temporal prompts.
 6. Switch to Multi-anchor continuation with a native 73-frame piece length. It uses Fizgig's native timed prompt grammar and selects prompts per piece. The linked preview switches to the native timed grammar automatically, or write a manual override with timed lines such as 2.375s: subject turns. Piece boundaries may not coincide with requested transitions.
@@ -30,7 +30,7 @@ The timeline uses a 24 FPS project clock. Switching the application family prese
 | MiniMax H3 Ref2VA | Mixed pairwise/window/continuation (experimental) | Indexed guides plus one/two appearance slots; GPU validation pending |
 | Vimoo 1.0 Lite | Forward | Native first-frame slot and SigLIP; no end-frame constraint |
 
-The existing Studio layout and family descriptors supply model controls and the native frame grid. H3 uses Turbo; Vimoo uses Distilled (12 steps; full model 50 steps, CFG 4 with negative prompt). CFG is chosen by the existing model sampling regime, not a free motion control. Vimoo needs SigLIP for I2V. Appearance references are analysis context only for FL2VA and Vimoo. Ref2VA's official contract supports more references than this local Studio's two slots; the workbench does not claim the upstream maximum. Use the local native numbered picture notation in reference prompts.
+The existing Studio layout and family descriptors supply model controls and the native frame grid. The inference strategy choices expose their conditioning behavior and limitations before selection. Sequence Studio chooses the closest advertised native canvas aspect when the first keystone is uploaded and the browser can inspect it. **Match first keystone aspect** reapplies the fit on demand; direct width and height controls remain available and manual choices are not overwritten by later uploads. H3 uses Turbo; Vimoo uses Distilled (12 steps; full model 50 steps, CFG 4 with negative prompt). CFG is chosen by the existing model sampling regime, not a free motion control. Vimoo needs SigLIP for I2V. Appearance references are analysis context only for FL2VA and Vimoo. Ref2VA's official contract supports more references than this local Studio's two slots; the workbench does not claim the upstream maximum. Use the local native numbered picture notation in reference prompts.
 
 In forward mode, the next keystone is an unconditioned comparison target, not a frame the model is required to reach. Reference-only mode does not use either timed keystone as a frame guide. A later photo may inform a VLM transition prompt without becoming an inference conditioning image. Independent jobs are not automatically joined.
 
@@ -84,8 +84,10 @@ non-empty captions, global continuity and transition prompts are not overwritten
 The advanced Replace all action requires confirmation. The UI checks the native
 render plan before submitting GPU work and shows missing inputs in a readiness
 status. Oversized transition instructions now return a visible error rather than
-silently deleting material after 12,000 characters. A model response limited
-by its own token budget still needs human quality review.
+silently deleting material after 12,000 characters. For Sequence requests, the caption output budget is configurable (64–2048
+tokens, default 512) and reaching that budget without a clearly complete
+generation causes a visible error instead of saving partial text. Increase the
+budget and retry. Human quality review is still required for completed captions.
 
 **Caption disclosures:** Each keystone and appearance-reference card keeps its
 individual expanded/collapsed state through input updates and redraws; the
@@ -157,3 +159,23 @@ acceptance requirement.
 **Existing Studio media:** Manual Save and Save every render now index newly saved Studio image, video and audio files without requiring a queued job. The saved-file record does not invent a native render request or offer an unsupported rerun. **Find older saved files** in Runs & outputs imports files already on disk under the configured Studio_Outputs/images, videos and songs folders; it never edits the originals or follows symlinks. Older imported media may lack an exact prompt/LoRA history. A scan is capped at 5,000 files and reports truncation.
 
 **Automatic assembly (opt-in):** Pairwise strategy offers **Assemble final MP4 when all pairwise transitions finish** and an explicit final-audio choice. The existing GPU queue runs each clip normally, and completion of the last required successful segment schedules FFmpeg CPU assembly without requiring the Sequence tab to remain open. Source pairwise MP4s are always preserved; deleting generated inputs is intentionally not automated. If FFmpeg assembly fails or the server stops during it, the source clips remain and the Runs & outputs manual **Assemble final** action is the recovery path. The sidebar shows active FFmpeg output frame counts without inventing an estimated percent.
+
+
+## Release and acceptance evidence (WI-877 follow-up)
+
+The maintained installation source is [primeinc/Fizgig](https://github.com/primeinc/Fizgig),
+not the original upstream. The Windows installation artifact built by
+`.github/workflows/windows-install-bundle.yml` contains a credential-free Git
+checkout and the normal Windows installer. Its Git commit and remote are checked
+before publishing the artifact, and again after extracting it. It is **not** a
+precompiled executable, does not bundle NVIDIA drivers, PyTorch, model weights,
+or a configured GPU. The side-by-side clone migration in `docs/INSTALL.md`
+leaves existing ZIP installations and output media untouched.
+
+Do not claim complete acceptance from archive creation or synthetic browser tests
+alone. Release closure requires the exact reviewed commit, green Linux/Windows
+unit gates, actual Chrome/HTTP/FFmpeg browser test, independently assessed PR
+diff, a verified available installation artifact, and clean workstation tests
+for Python dependency install, launch, Qwen3-VL caption, multi-keystone sequence
+render, history persistence, assembly and update. Record unavailable GPU/live
+observations as **unverified**, never as passed.

@@ -1,0 +1,40 @@
+name: Git-aware Windows install bundle
+
+on:
+  push:
+    branches:
+      - master
+      - 'fix/sequence-closure-*'
+  workflow_dispatch:
+
+concurrency:
+  group: fizgig-windows-install-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows-bundle:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Clone the exact public ref with update-capable Git metadata
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch "$env:GITHUB_REF_NAME" https://github.com/primeinc/Fizgig.git bundle-src/Fizgig
+          if ($LASTEXITCODE -ne 0) { throw "Public clone failed" }
+          $head = (git -C bundle-src/Fizgig rev-parse HEAD).Trim()
+          if ($head -ne $env:GITHUB_SHA) { throw "Cloned $head, expected $env:GITHUB_SHA" }
+      - name: Build and independently verify the installation bundle
+        shell: pwsh
+        run: |
+          python packaging/create_windows_bundle.py bundle-src/Fizgig dist/Fizgig-Windows-Installer.zip
+          if ($LASTEXITCODE -ne 0) { throw "Bundle verification failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.ref_name == 'master' && 'Fizgig-Windows-Installer' || 'Fizgig-PR-Test-Installer' }}
+          path: dist/Fizgig-Windows-Installer.zip
+          if-no-files-found: error
+          retention-days: 30
