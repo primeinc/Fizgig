@@ -12,7 +12,9 @@ elsewhere cannot drive it.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime
+import errno
 import hashlib
 import hmac
 import json
@@ -3181,6 +3183,10 @@ def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=N
     with _upload_part_lock(tmp):
         final = os.path.join(dest, name)
         if into and os.path.exists(final):
+            try:
+                os.remove(tmp)  # an orphaned losing resume cannot complete once final exists
+            except FileNotFoundError:
+                pass
             raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
         have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
         if offset != (0 if offset == 0 else have):
@@ -3232,6 +3238,28 @@ def _save_upload(folder, name, rfile, length, single=False) -> dict:
     return _finish_upload(name, ext, dest, tmp, single)
 
 
+def _publish_upload_no_replace(tmp, final):
+    """Publish a complete file atomically without replacing one that already exists."""
+    if os.name == "nt":
+        # Windows' rename refuses to replace an existing destination, including on exFAT.
+        os.rename(tmp, final)
+        return
+    if sys.platform.startswith("linux"):
+        # renameat2 RENAME_NOREPLACE also handles filesystems without hard links.
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = getattr(libc, "renameat2", None)
+        if fn is not None:
+            fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            fn.restype = ctypes.c_int
+            if fn(-100, os.fsencode(tmp), -100, os.fsencode(final), 1) == 0:
+                return
+            err = ctypes.get_errno()
+            if err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                raise OSError(err, os.strerror(err), final)
+    os.link(tmp, final)  # safe fallback on filesystems that support links
+    os.remove(tmp)
+
+
 def _finish_upload(name, ext, dest, tmp, single, into=False):
     """The arrived file put in place: a zip unpacked (what it held), anything else renamed from its .part."""
     saved, skipped, replaced, badname = [], [], [], []
@@ -3276,14 +3304,13 @@ def _finish_upload(name, ext, dest, tmp, single, into=False):
             # Link fails atomically if the destination already exists. The part lives in the
             # same directory, so both names refer to the completed bytes until unlink.
             try:
-                os.link(tmp, final)
+                _publish_upload_no_replace(tmp, final)
             except FileExistsError:
-                os.remove(tmp)
+                try:
+                    os.remove(tmp)
+                except FileNotFoundError:
+                    pass
                 raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass  # the published inode is complete; stale part cleanup is best effort
         else:
             if os.path.exists(final):
                 replaced.append(name)
