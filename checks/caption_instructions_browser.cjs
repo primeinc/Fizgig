@@ -141,6 +141,17 @@ async function exercise(phase) {
   S.ctx = {kind:"queue", id:"probe"};
   S.values = {...originalValues, __caption_instruction:{task:"saved:Copy",concept:"queued concept"}};
   check(runBody().values.__caption_instruction.task === "saved:Copy", "Unrelated queue edit replaced the association");
+  const qwen = S.cap.opts.captioners.find(c => c.key === "qwen3vl").label;
+  const joy = S.cap.opts.captioners.find(c => c.key === "joycaption_beta_one").label;
+  const florence = S.cap.opts.captioners.find(c => c.key === "florence2_base").label;
+  choose("capModel", joy);
+  check(runBody().values.__caption_instruction.task === "saved:Copy" &&
+    runBody().values.__caption_instruction.concept === "queued concept", "Switching to JoyCaption replaced queued training association");
+  choose("capModel", florence);
+  check(runBody().values.__caption_instruction.task === "saved:Copy" &&
+    runBody().values.__caption_instruction.concept === "queued concept", "Switching to a non-instruction model replaced queued training association");
+  choose("capModel", qwen);
+  check(runBody().values.__caption_instruction.task === "saved:Copy", "Switching back replaced queued training association");
   choose("capTask", "saved:Detail");
   check(runBody().values.__caption_instruction.task === "saved:Detail", "Explicit queue task selection was ignored");
   S.ctx = originalContext; S.values = originalValues;
@@ -182,6 +193,39 @@ async function exercise(phase) {
   check(updated.saved, "Could not save queued job");
   const reread = await api("/api/queue/item?id=" + queued.item.id);
   check(reread.body.instruction === "Main lightning\n\nCafé", "Queue saved the wrong text");
+
+  // Remove the original model from the real server's offered list and delete the live
+  // preset. Reopening must retain the submitted job rather than silently selecting a fallback.
+  const prefs = await api("/api/prefs");
+  const encoder = prefs.captioning.main;
+  check(!!encoder && reread.body.model === qwen, "Missing Qwen fixture");
+  await api("/api/prefs", {changes:{krea2_text_encoder:""}});
+  const removed = await api("/api/captions/instruction", {action:"delete_preset",name:"Scar"});
+  check(removed.ok && !(await lookup("saved:Scar")), "Could not delete the live preset");
+  await capJobShow(reread);
+  check(!S.cap.opts.models.includes(qwen), "Unavailable-model negative control did not remove Qwen");
+  check($("capModel").value === qwen && $("capModel").selectedOptions[0].textContent.includes("unavailable"),
+    "Unavailable queued model was silently replaced");
+  check($("capTask").value === "saved:Scar" && $("capQueuedInstructionHint").style.display !== "none",
+    "Queued task or snapshot is not visible when its model and preset are unavailable");
+  $("capTokens").value = "211";
+  const missingModelBody = capJobBody({ui:capUi(),id:queued.item.id});
+  check(missingModelBody.model === reread.body.model && missingModelBody.task === reread.body.task &&
+    missingModelBody.instruction === reread.body.instruction && missingModelBody.ui.instruction_template === reread.body.ui.instruction_template,
+    "Unrelated edit changed the unavailable job's model, task, instruction or template");
+  check((await api("/api/queue/captions", missingModelBody)).saved, "Could not save unavailable-model job");
+  const missingReread = await api("/api/queue/item?id=" + queued.item.id);
+  check(missingReread.body.instruction === reread.body.instruction && missingReread.body.task === reread.body.task &&
+    missingReread.body.model === reread.body.model, "Persistence replaced the unavailable job");
+  choose("capModel", joy);
+  check(capJobBody().instruction === reread.body.instruction && capJobBody().task === "saved:Scar",
+    "Switching to an available instruction model rewrote the submitted text");
+  choose("capTask", "saved:Detail");
+  check(capJobBody().instruction !== reread.body.instruction && capJobBody().task === "saved:Detail",
+    "Explicit task selection failed to replace the queued instruction");
+  await api("/api/prefs", {changes:{krea2_text_encoder:encoder}});
+  check((await api("/api/captions/instruction", {action:"save_preset",name:"Scar",
+    text:"Main {concept}\n\nCafé",exhaustive_override:"saved:Detail"})).ok, "Could not restore test preset");
   await capMineBack(S.draft);
   S.draft = null;
   await api("/api/captions/instruction", {action:"update_preset",name:"Scar",

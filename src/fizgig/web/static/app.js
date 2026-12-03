@@ -10146,7 +10146,8 @@ async function capJobShow(item) {
     $("imageFolder").value = item.image_folder || ""; S.imageFolder = item.image_folder || "";
     await loadTrigger(); lookForget();
   }
-  S.capSaved = {...((S.draft || {}).cap || {}), ...ui};
+  // The submitted model and task are authoritative, even if the saved UI choices are stale.
+  S.capSaved = {...((S.draft || {}).cap || {}), ...ui, model: b.model || ui.model, task: b.task || ui.task};
   await loadCaptionOptions();
   $("capTrigger").value = b.trigger !== undefined ? b.trigger : (ui.trigger || "");
   capAddLineSet(!!(ui.addLine !== undefined ? ui.addLine : b.add_line));
@@ -10188,7 +10189,7 @@ const capTaskValue = (t) => t.saved ? t.key : t.label;
 const qwenTask = () => (S.cap.opts.instruction_tasks || []).find((t) => capTaskValue(t) === $("capTask").value);
 const capJobInstruction = () => {
   const j = S.cap.jobInstruction;
-  return j && j.task === $("capTask").value && j.model === $("capModel").value ? j : null;
+  return j && j.task === $("capTask").value ? j : null;
 };
 // the chosen captioner's own caption type (JoyCaption's Straightforward...), when one is picked in the task menu
 const capType = () => ((capDesc() || {}).prompt_types || []).find((t) => t[0] === $("capTask").value);
@@ -10246,7 +10247,11 @@ async function loadCaptionOptions() {
   const model = $("capModel");
   model.innerHTML = "";
   for (const m of o.models) model.append(el("option", {value: m, text: m}));
-  model.value = o.models.includes(saved.model) ? saved.model : o.default_model;
+  // A queued model can become unavailable after submission. Never turn an option refresh
+  // into an implicit edit of the job. Keep it selected and name the missing dependency.
+  const missing = S.capViewing && saved.model && !o.models.includes(saved.model);
+  if (missing) model.append(el("option", {value: saved.model, text: saved.model + " (unavailable)"}));
+  model.value = missing || o.models.includes(saved.model) ? saved.model : o.default_model;
   S.cap.hint = o.secondary ?
     `Qwen3-VL captions with your secondary captioning model (${o.secondary}, set in Preferences), following an ` +
     "instruction you can edit. Empty that row in Preferences to caption with the Krea 2 text encoder again. " +
@@ -10294,12 +10299,14 @@ function capKindRows() {
   const media = (S.fam && S.fam.media) || ["photo"];
   const pictures = media.includes("photo") || media.includes("clip");
   const show = (id, on) => { $(id).closest(".field-row").style.display = pictures && on ? "" : "none"; };
-  show("capTask", d.instruction || d.tasks.length);
+  show("capTask", d.instruction || d.tasks.length || !!capJobInstruction());
   show("capTokens", d.kind !== "tags");
   $("capTagRows").style.display = pictures && d.kind === "tags" ? "" : "none";
   // #351: a captioner that can look at several frames, for a model that trains on clips
   $("capFramesRow").style.display = media.includes("clip") && (d.frames || 1) > 1 ? "" : "none";
-  $("capModelHint").textContent = d.hint || S.cap.hint || "";
+  $("capModelHint").textContent = S.capViewing && !o.models.includes($("capModel").value)
+    ? "This queued model is unavailable. Restore its Preferences path or explicitly choose another model. The queued instruction is retained."
+    : d.hint || S.cap.hint || "";
   if (o && !qwenOn()) $("capTaskHint").style.display = "none";
   capOwnRows();
 }
@@ -10368,7 +10375,7 @@ function fillTasks(want) {
   task.innerHTML = "";
   const d = capDesc() || {tasks: [], default_task: ""};
   const instructionTasks = qwenOn() ? o.instruction_tasks : [];
-  const labels = qwenOn() ? instructionTasks.map(capTaskValue) : d.tasks;
+  const labels = qwenOn() ? instructionTasks.map(capTaskValue) : [...d.tasks];
   for (const l of qwenOn() ? instructionTasks.filter((t) => !t.saved).map(capTaskValue) : labels)
     task.append(el("option", {value: l, text: l}));
   const saved = instructionTasks.filter((t) => t.saved);
@@ -10377,7 +10384,7 @@ function fillTasks(want) {
     for (const t of saved) group.append(el("option", {value: t.key, text: t.label}));
     task.append(group);
   }
-  if (qwenOn() && S.cap.jobInstruction && want === S.cap.jobInstruction.task && !labels.includes(want)) {
+  if (S.cap.jobInstruction && want === S.cap.jobInstruction.task && !labels.includes(want)) {
     labels.push(want);
     task.append(el("option", {value: want, text: want.slice("saved:".length) + " (queued instruction)"}));
   }
@@ -11077,7 +11084,31 @@ function wireCaptions() {
     S.values.DATASET_CAPTION_EXT = $("captionExt").value.trim() || ".txt";
     syncInputs(["DATASET_CAPTION_EXT"]); saveStateSoon(); loadCaptions();
   });
-  $("capModel").addEventListener("change", () => { S.cap.jobInstruction = null; fillTasks(); capSelectForQueuedRun(); onCapTask(); capKindRows(); });
+  $("capModel").addEventListener("change", () => {
+    const model = $("capModel"), next = model.value, previous = (S.capSaved || {}).model;
+    const want = $("capTask").value, snapshot = capJobInstruction();
+    if (snapshot && !qwenOn()) {
+      // A non-instruction captioner cannot consume a named instruction. Make replacement
+      // explicit, not a side effect of rebuilding the task menu.
+      if (!confirm("This caption model cannot use the queued instruction. Replace it with a task for the new model?")) {
+        model.value = previous || snapshot.model;
+        return;
+      }
+      S.cap.jobInstruction = null;
+    } else if (snapshot && previous && [...model.options].some(o => o.value === previous)) {
+      // Capture any edits under the old model before changing model-specific extras.
+      model.value = previous;
+      snapshot.instruction = capInstruction();
+      model.value = next;
+    }
+    fillTasks(want);
+    if (capJobInstruction()) {
+      snapshot.model = next;
+      if (typeof snapshot.template === "string") snapshot.composedAtOpen = capCompose(snapshot.template);
+    }
+    // Changing the standalone captioner must never change the queued training association.
+    onCapTask(); capKindRows(); capConceptShow();
+  });
   $("capPerPage").addEventListener("change", () => {
     CAP_PAGE = Number($("capPerPage").value) || 12; S.cap.page = 0; renderCaptions(); saveCapSoon(); });
   $("capTask").addEventListener("change", () => {
