@@ -3,7 +3,7 @@
 (() => {
   const PER_PAGE=80, state={items:[],total:0,fetching:false,requested:0,openProjects:new Set()};
   const out=path=>"/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
-  const done=j=>j.kind!=="assembly"&&["done","failed","removed"].includes(j.status);
+  const done=j=>!["assembly","studio_saved"].includes(j.kind)&&["done","failed","removed"].includes(j.status);
   const video=p=>/\.mp4$/i.test(p||"");
   const image=p=>/\.(png|jpe?g|webp|avif)$/i.test(p||"");
   const sound=p=>/\.(wav|mp3|m4a|ogg)$/i.test(p||"");
@@ -72,7 +72,8 @@
         inspect.remove();
       }catch(e){body.append(el("p",{class:"bad",text:e.message}));inspect.disabled=false;}
     });
-    body.append(inspect);
+    if(j.kind==="studio_saved")body.append(note("Saved media file; native queue settings were not recorded for this output."));
+    else body.append(inspect);
     if(done(j))body.append(button(j.status==="failed"?"Retry as new attempt":j.status==="removed"?"Requeue this request":"Rerun as new attempt",()=>rerun(j.id)));
     if(j.status==="waiting")body.append(note("Waiting in the existing Studio queue; manage it in Studio."));
     card.append(body);return card;
@@ -275,10 +276,22 @@
     finally{state.fetching=false;}
   }
   function open(){
-    const reload=$("studioRunsReload"),more=$("studioRunsMore");
+    const reload=$("studioRunsReload"),more=$("studioRunsMore"),discover=$("studioRunsDiscover");
     if(!reload.dataset.wired){
       reload.dataset.wired="1";reload.addEventListener("click",()=>refresh(true));
       more.addEventListener("click",()=>refresh(false));
+      discover.addEventListener("click",async()=>{
+        discover.disabled=true;
+        const status=$("studioRunsStatus");
+        status.textContent="Finding existing Studio outputs without changing the files…";
+        try{
+          const r=await api("/api/studio/queue/discover",{});
+          status.textContent=r.imported+" older files added to history."+
+            (r.truncated?" Scan limited to 5000 files; some remain unindexed.":"");
+          await refresh(true);
+        }catch(e){status.textContent="Could not import older Studio files: "+e.message;}
+        finally{discover.disabled=false;}
+      });
     }
     refresh(true);
   }

@@ -881,6 +881,8 @@ def _studio_post(what, b, from_queue=False):
         if act == "rerun":
             item = studio_queue.rerun(str(b.get("id") or ""))
             return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
+        if act == "discover":
+            return studio_queue.discover_outputs()
         if act == "remove":
             studio_queue.remove(str(b.get("id") or ""))
         elif act == "move":

@@ -17,6 +17,7 @@ server.py calls configure() with the load it does for Studio's Start and the GPU
 each job's render through on_job_end.
 """
 import copy
+import hashlib
 import json
 import os
 import threading
@@ -105,6 +106,71 @@ def record_export(record):
     with _lock:
         _archive_finished(record)
     return copy.deepcopy(record)
+
+
+def _saved_media_record(path, source="Studio save", model="", lora="", which="", setup=None):
+    """An existing file, with provenance no stronger than what was actually recorded."""
+    safe = studio.output_file(path)
+    if not safe:
+        raise ValueError("Saved media must be an existing file inside the Studio outputs folder.")
+    stat = os.stat(safe)
+    when = stat.st_mtime
+    record = {"id": "saved-" + hashlib.sha256(safe.encode("utf-8")).hexdigest()[:24],
+              "kind": "studio_saved", "label": os.path.basename(safe),
+              "status": "done", "model": model, "lora": lora, "paths": [safe],
+              "queued_ts": when, "queued_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(when)),
+              "ended_at": time.strftime("%Y-%m-%d %H:%M", time.localtime(when)),
+              "context": {"source": source, "variant": which}}
+    if isinstance(setup, dict):
+        encoded = json.dumps(setup, default=str, ensure_ascii=False)
+        if len(encoded.encode("utf-8")) <= 256_000:
+            record["setup"] = copy.deepcopy(setup)
+    return record
+
+
+def record_saved_output(path, which, model="", lora="", setup=None):
+    """Index a file saved directly from Studio, not through the render queue."""
+    record = _saved_media_record(path, model=model, lora=lora, which=which, setup=setup)
+    with _lock:
+        _archive_finished(record)
+    return record
+
+
+def discover_outputs(limit=5000):
+    """Non-destructively index older Studio images, videos and songs already on disk.
+
+    Only immediate children of the configured outputs subfolders are examined;
+    symlinks and unrelated files are never imported.
+    """
+    root = studio.outputs_dir()
+    found, candidates = 0, []
+    for folder, extensions in (("images", (".png", ".jpg", ".jpeg", ".webp", ".avif")),
+                               ("videos", (".mp4",)),
+                               ("songs", (".wav", ".mp3", ".m4a", ".ogg"))):
+        try:
+            with os.scandir(os.path.join(root, folder)) as entries:
+                for item in entries:
+                    if not item.is_file(follow_symlinks=False) or not item.name.lower().endswith(extensions):
+                        continue
+                    found += 1
+                    if len(candidates) < limit:
+                        candidates.append(item.path)
+        except FileNotFoundError:
+            continue
+    with _lock:
+        archived = _history_records()  # Refuse to overwrite a damaged archive.
+        known = {os.path.realpath(p) for record in archived + _q["items"]
+                 for p in (record.get("paths") or []) if isinstance(p, str)}
+        new = [_saved_media_record(p, source="Discovered existing file") for p in candidates
+               if os.path.realpath(p) not in known]
+        if new:
+            rows = archived + new
+            tmp = HISTORY_FILE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(rows, f, default=str)
+            os.replace(tmp, HISTORY_FILE)
+    return {"ok": True, "found": found, "imported": len(new),
+            "already_indexed": len(candidates) - len(new), "truncated": found > limit}
 
 
 def rerun(item_id):

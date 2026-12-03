@@ -1,7 +1,7 @@
 /* Run the saved Studio/Sequence UI against native API and browser doubles. */
 const assert=require("node:assert/strict"),fs=require("node:fs");
 async function run(source){
-  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6],assemblyArgs=null,caption={state:"idle"};
+  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6],assemblyArgs=null,caption={state:"idle"},discovered=false;
   const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
   const jobs=[
     {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
@@ -44,6 +44,7 @@ async function run(source){
     }
     if(path.startsWith("/api/studio/assemble?id="))
       return {task:{id:"assembly-1",status:"done",stage:"Verified output",progress_frames:120,progress_seconds:5}};
+    if(path==="/api/studio/queue/discover"){discovered=true;return {ok:true,found:1,imported:1,truncated:false};}
     if(path==="/api/studio/queue/rerun"){
       rerunId=body.id;
       jobs.unshift({...jobs.find(x=>x.id===body.id),id:"rerun-new",status:"waiting",paths:[],
@@ -71,6 +72,8 @@ async function run(source){
   check(all.some(n=>n.attrs.class==="studio-run-output"),"Saved output selectors rendered");
   check(all.some(n=>n.tag==="img"&&n.attrs.src?.includes("still.png")),"Studio image results have a visible preview");
   check(all.some(n=>n.tag==="audio"&&n.attrs.src?.includes("sample.wav")),"Saved Studio audio can be played");
+  await $("studioRunsDiscover").click();await flush();
+  check(discovered,"Old saved files can be indexed through the real UI action");
   const restored=all.find(n=>n.tag==="button"&&n.textContent==="Continue editing this saved sequence…");
   check(!!restored,"Saved attempts expose a project-specific editor restore action");
   await restored.click();await flush();
