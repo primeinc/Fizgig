@@ -313,3 +313,50 @@ def test_bigger_batches_never_go_over_the_limit():
             assert len(bm.timestep_pool or [None] * steps) == steps
             draws.add(tuple(sorted(bm.quota.items())))
         assert len(draws) > 1                       # the draw did move pictures between buckets
+
+
+def test_integral_share_buckets_cannot_receive_leftover_quota():
+    """A bucket with an integral share is not eligible for another picture or batch."""
+    import random
+    from fizgig.dataset.image_dataset import BucketBatchManager
+
+    class It:
+        def __init__(self, k):
+            self.item_key = k
+
+    buckets = {(512, 512): 2, (448, 576): 2, (576, 448): 4}
+    bm = BucketBatchManager({r: [It(f"{r[0]}_{i}") for i in range(n)]
+                             for r, n in buckets.items()}, 3)
+    assert bm.limit(6) == 8
+    assert len(bm) == 3
+    for seed in range(32):
+        random.seed(seed)
+        bm.shuffle()
+        assert len(bm) == 3
+        keys = [it.item_key for r, start, end in bm.bucket_batch_indices
+                for it in bm.buckets[r][start:end]]
+        assert len(keys) == len(set(keys)) == 6
+        assert bm.quota[(576, 448)] == 3
+
+
+def test_fractional_boundary_still_allows_required_extra_batch():
+    """A positive fractional share can add one batch when its whole share fills a batch."""
+    import random
+    from fizgig.dataset.image_dataset import BucketBatchManager
+
+    class It:
+        def __init__(self, k):
+            self.item_key = k
+
+    buckets = {(512, 512): 4, (448, 576): 3, (576, 448): 1}
+    bm = BucketBatchManager({r: [It(f"{r[0]}_{i}") for i in range(n)]
+                             for r, n in buckets.items()}, 3)
+    assert bm.limit(6) == 8
+    expected_steps = len(bm)
+    for seed in range(32):
+        random.seed(seed)
+        bm.shuffle()
+        assert len(bm) == expected_steps
+        keys = [it.item_key for r, start, end in bm.bucket_batch_indices
+                for it in bm.buckets[r][start:end]]
+        assert len(keys) == len(set(keys)) == 6
