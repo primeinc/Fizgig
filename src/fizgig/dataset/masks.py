@@ -230,7 +230,9 @@ def mask_problem(path, image_size, image_path=None):
         return "isn't the shape of its picture (cropped or rotated after the mask was made?)"
     try:
         hard_mask(path)  # also validates the alpha channel when a hard marker is present
-        if not recipe_mask(path) and not read_mask(path).getbbox():
+        generated = recipe_mask(path)
+        decoded = read_mask(path)  # a readable PNG header does not prove its pixel stream is intact
+        if not generated and not decoded.getbbox():
             return "is all black - it leaves nothing to train on"
     except (ValueError, OSError) as e:
         return str(e) or "can't be read"

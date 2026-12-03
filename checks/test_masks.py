@@ -45,3 +45,21 @@ def test_generated_empty_and_invalid_masks_are_reported_separately(tmp_path):
     assert rep["total"] == 3 and rep["with"] == 1 and rep["skipped"] == 1
     assert len(rep["strict_bad"]) == 1 and rep["strict_bad"] == rep["bad"]
     assert "shape" in rep["strict_bad"][0]
+
+
+def test_corrupt_generated_pixels_are_strict_errors(tmp_path):
+    """A readable recipe marker with truncated IDAT must not crash the training report."""
+    from PIL import Image
+    import numpy as np
+
+    Image.new("RGB", (64, 64), "gray").save(tmp_path / "broken.png")
+    path = tmp_path / "broken-masklabel.png"
+    masks.save_recipe_mask(path, np.ones((64, 64), np.float32))
+    whole = path.read_bytes()
+    path.write_bytes(whole[:whole.index(b"IDAT") + 8])
+    assert masks.recipe_mask(path)  # intact metadata alone is not valid pixels
+
+    rep = masks.folder_report([str(tmp_path)], (".png",))
+    assert rep["total"] == 1 and rep["with"] == 0
+    assert len(rep["bad"]) == len(rep["strict_bad"]) == 1
+    assert "broken-masklabel.png" in rep["strict_bad"][0]
