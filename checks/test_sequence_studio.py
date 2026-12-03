@@ -166,6 +166,11 @@ def test_native_worker_encodes_explicit_guides_and_legacy_slots(tmp_path, monkey
     legacy = {"keyframes": [{"slot": "first", "path": a}, {"slot": "last", "path": b}]}
     kf, refs = studio_worker._cond(eng, legacy, 32, 32, 22)
     assert kf == [(0, ("latent", 0)), (21, ("latent", 30))] and refs is None
+    with pytest.raises(ValueError, match="missing"):
+        studio_worker._cond(eng, {"keyframes": [{"slot": "first", "path": str(tmp_path / "missing.png")}]}, 32, 32, 22)
+    monkeypatch.setattr(eng, "keyframe_slots", ("first",), raising=False)
+    with pytest.raises(ValueError, match="Invalid or repeated"):
+        studio_worker._cond(eng, legacy, 32, 32, 22)
 
 
 def test_sequence_caption_request_uses_native_worker_and_excludes_training(tmp_path, monkeypatch):
@@ -270,8 +275,8 @@ def test_render_event_persists_worker_metrics(tmp_path, monkeypatch):
     assert json.loads((tmp_path / "queue.json").read_text())[0]["metrics"] == metrics
 
 
-@pytest.mark.parametrize("pieces", [False, True])
-def test_native_queue_reaches_h3_sampler_with_ordered_guides(tmp_path, monkeypatch, pieces):
+@pytest.mark.parametrize("pieces,native_slots", [(False, False), (True, False), (False, True)])
+def test_native_queue_reaches_h3_sampler_with_ordered_guides(tmp_path, monkeypatch, pieces, native_slots):
     """Actual queue, Studio dispatch, H3 clip contract and continuation.
 
     Replace only the GPU primitives and final video encoding. Distinct scalar
@@ -287,8 +292,8 @@ def test_native_queue_reaches_h3_sampler_with_ordered_guides(tmp_path, monkeypat
     from fizgig.scripts import studio_worker
     from fizgig.web import studio, studio_queue
 
-    indices = [0, 22, 57, 123]
-    paths = [pic(tmp_path / f"anchor{i}.png", i + 1) for i in range(4)]
+    indices = [0, 123] if native_slots else [0, 22, 57, 123]
+    paths = [pic(tmp_path / f"anchor{i}.png", i + 1) for i in range(len(indices))]
     prompt = "First action.\n0.917s: Second action.\n2.375s: Third action."
     load = {"family": "minimax", "primary": "", "canvas": [32, 32, 73 if pieces else 124, 16, 0]}
     state = {"seed": 42, "prompt": prompt, "blocks": {}, "preview_width": 32, "preview_height": 32,
@@ -296,7 +301,8 @@ def test_native_queue_reaches_h3_sampler_with_ordered_guides(tmp_path, monkeypat
     extra = {"video": {"frames": 124, "width": 32, "height": 32, "steps": 6, "turbo": 0,
                        "sound": False, "pieces": pieces, "piece": 73 if pieces else 0},
              "panes": "tweaked", "ref_mode": False,
-             "keyframes": [{"path": p, "frame_index": i} for p, i in zip(paths, indices)]}
+             "keyframes": ([{"path": p, "slot": slot} for p, slot in zip(paths, ("first", "last"))]
+                           if native_slots else [{"path": p, "frame_index": i} for p, i in zip(paths, indices)])}
     monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "queue.json"))
     monkeypatch.setattr(studio_queue, "_q", {"items": [], "paused": False, "reason": "",
                                              "waiting": "", "job": "", "loaded": True})

@@ -138,6 +138,7 @@ async function boot() {
 // from earlier (an optimizer this model doesn't offer, say) carries over; paths and prompts the preset doesn't set stay.
 // Back on the model a run is training or paused on: that run's own settings instead
 async function chooseFamily(key, fresh = false) {
+  if (window.FizgigSequenceStudio && $("tab-sequence").classList.contains("active")) window.FizgigSequenceStudio.modelChanging();
   try {                                     // the latest saved, in case another open page changed it
     const st = await api("/api/state");
     if (st && st.values && st.values[key]) S.all[key] = st.values[key];

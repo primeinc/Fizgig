@@ -59,7 +59,7 @@ Use the reference checkpoint separately when assessing mixed appearance-referenc
 
 ### Per-job measurements
 
-Indexed H3 renders now attach their own worker wall time and, when CUDA
+Native video renders attach their own worker wall time and, when CUDA
 reports them, peak PyTorch allocated and reserved GiB to the existing queue
 result. These measurements survive page reload and JSON export. Wall time
 covers image conditioning, generation, decode, and video-file encoding in
@@ -70,3 +70,5 @@ Compare the same model, resolution, seed and strategy when evaluating them.
 
 
 Results show the native continuation piece schedule, including the prompt actually selected for each piece. Short transition prompts can be skipped by the native piece-midpoint selection; use pairwise mode when each transition must receive its own independent prompt. Completed previews remain mounted when other queue jobs update. For cancellation of the active render, use the native Studio button and its Cancel control; this is a shared queue.
+
+Native slot requests reject missing images and unsupported or repeated slots rather than silently dropping a condition. When the speed adapter is not configured, the editor uses base-model steps and disables its strength control; crossing zero strength selects the corresponding native step default.

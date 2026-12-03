@@ -97,6 +97,8 @@
       Object.assign(p,defaults,Object.fromEntries(settingsKeys.filter(k=>Object.hasOwn(stored,k)&&typeof stored[k]===typeof defaults[k]).map(k=>[k,stored[k]])));
       p.settingsFamily=L.key;
     }
+    // New or restored settings cannot advertise an unavailable speed adapter.
+    if(L.speed_available===false&&p.turbo>0){p.turbo=0;p.steps=L.base_steps||p.steps;}
     if(!L.models.includes(p.checkpoint))p.checkpoint=L.models[0]||"";
     if(!L.bases.includes(p.base))p.base=L.bases[0]||"";
     const modes=choices(p,L);
@@ -250,7 +252,7 @@
       const sound=el("input",{type:"checkbox"});sound.checked=!!p.sound;sound.addEventListener("change",()=>put(p,"sound",sound.checked));
       const speed=el("input",{type:"range",min:0,max:1.5,step:.05,value:p.turbo});
       speed.value=p.turbo;speed.disabled=L.speed_available===false;
-      speed.addEventListener("change",()=>{put(p,"turbo",Number(speed.value));draw();});
+      speed.addEventListener("change",()=>{const next=Number(speed.value),was=p.turbo>0;put(p,"turbo",next);if(was!==(next>0))put(p,"steps",next>0?(L.steps||p.steps):(L.base_steps||p.steps));draw();});
       const dimensions=k=>{const edge=L.clip.edge_multiple||32, values=[...new Set([...L.dims.filter(v=>Number(v)%edge===0),String(p[k])])], n=el("select",{},values.map(v=>el("option",{value:v,text:v+" px"})));
         n.value=String(p[k]);n.addEventListener("change",()=>put(p,k,Number(n.value)));return n;};
       const lora=el("span",{class:"seq-actions"},el("span",{class:"seq-note",text:p.lora||"Base model (no LoRA)"}),
@@ -329,7 +331,7 @@
     return tasks.concat(pairs(p).map(t=>({kind:"transition",...t})));
   }
   async function submit(only){
-    if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family)throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue");
+    if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue");
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
       for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop()});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
@@ -408,7 +410,7 @@
     try{
       const layout=await api("/api/studio/layout?family="+encodeURIComponent(family));
       if(epoch!==layoutEpoch||family!==S.family)return;
-      if(layout.kind==="video"&&layout.video?.clip){
+      if(layout.key===family&&layout.kind==="video"&&layout.video?.clip){
         L={...layout.video,key:layout.key,name:layout.name,cfg_fast:layout.cfg_fast,cfg_full:layout.cfg_full,
           negative_default:layout.negative_default,default_strength:layout.default_strength};
         modelSettings(p,L);
@@ -444,5 +446,6 @@
     on("seqImport","change",async e=>{const f=e.target.files[0];e.target.value="";if(f)try{const x=validate({...fresh(),...JSON.parse(await f.text())});if(confirm("Replace project? Server images and jobs remain.")){p=x;save();open();}}catch(err){say(err.message,true);}});
     on("seqNew","click",()=>{if(confirm("Clear project? Export first if desired. Server files and jobs remain.")){p=fresh();save();open();}});draw();
   }
-  window.FizgigSequenceStudio=Object.freeze({wire,open,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
+  function modelChanging(){if(wired){++layoutEpoch;L=null;draw();}}
+  window.FizgigSequenceStudio=Object.freeze({wire,open,modelChanging,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
 })();

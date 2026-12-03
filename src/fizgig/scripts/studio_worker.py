@@ -221,21 +221,20 @@ def _render(c):
             metrics = None
             if getattr(desc, "video_workbench", False):
                 paths, nolora = _render_clips(eng, desc, st, c, out, gen)
-                if any("frame_index" in k for k in (c.get("keyframes") or [])):
-                    # The clip path resets CUDA peak counters after encoding guides.
-                    # Wall time includes conditioning, inference, decode and file encoding.
-                    metrics = {"render_seconds": round(time.perf_counter() - started, 3)}
-                    if eng.clip_pieces:
-                        from fizgig.minimax import continuation as co
-                        lengths = co.piece_lengths(st.preview_frames, eng.clip_piece_frames)
-                        if len(lengths) > 1:
-                            metrics["continuation"] = [
-                                {"first_new_frame": first, "native_frames": n, "prompt": prompt}
-                                for first, n, prompt in zip([0] + co.joins(lengths), lengths,
-                                                            co.piece_prompts(st.prompt, lengths))]
-                    if torch.cuda.is_available():
-                        metrics.update(peak_allocated_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
-                                       peak_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3))
+                # The clip path resets CUDA peak counters after encoding guides.
+                # Wall time includes conditioning, inference, decode and file encoding.
+                metrics = {"render_seconds": round(time.perf_counter() - started, 3)}
+                if getattr(eng, "clip_pieces", False):
+                    from fizgig.minimax import continuation as co
+                    lengths = co.piece_lengths(st.preview_frames, eng.clip_piece_frames)
+                    if len(lengths) > 1:
+                        metrics["continuation"] = [
+                            {"first_new_frame": first, "native_frames": n, "prompt": prompt}
+                            for first, n, prompt in zip([0] + co.joins(lengths), lengths,
+                                                        co.piece_prompts(st.prompt, lengths))]
+                if torch.cuda.is_available():
+                    metrics.update(peak_allocated_gib=round(torch.cuda.max_memory_allocated() / 2**30, 3),
+                                   peak_reserved_gib=round(torch.cuda.max_memory_reserved() / 2**30, 3))
             elif getattr(desc, "audio_workbench", False):
                 paths, nolora = _render_songs(eng, st, c, out, gen)
             else:
@@ -280,8 +279,8 @@ def _render(c):
 def _cond(eng, c, width, height, frames):
     """Encode Studio image slots or explicit Sequence Studio pixel-frame guides.
 
-    Legacy slot-only calls retain their existing behavior. Explicit indexed
-    guides are strict, and ref1/ref2 may coexist with guides in ref2va mode.
+    Native slot and indexed guides share encoding. A supplied nonempty
+    image slot must exist and be supported by the selected engine.
     """
     from fizgig.utils.image import flatten
     from fizgig.utils.upright import open_upright
@@ -295,11 +294,21 @@ def _cond(eng, c, width, height, frames):
             raise ValueError("This model does not expose multi-anchor image guides.")
         entries = indexed_guides(raw, int(frames), ref)
     else:
-        entries = [
-            (None if ref else (0 if k.get("slot") == "first" else max(0, int(frames) - 1)), k)
-            for k in raw if k.get("path") and os.path.isfile(k["path"])
-            and not (not ref and k.get("slot") == "last" and int(frames) <= 1)
-        ]
+        entries = []
+        allowed = ("ref1", "ref2") if ref else getattr(eng, "keyframe_slots", ("first", "last"))
+        seen = set()
+        for k in raw:
+            if not k.get("path"):
+                continue
+            slot = k.get("slot")
+            if slot not in allowed or slot in seen:
+                raise ValueError(f"Invalid or repeated image slot: {slot}")
+            if not os.path.isfile(k["path"]):
+                raise ValueError(f"Image for {slot} is missing: {k['path']}")
+            seen.add(slot)
+            if not ref and slot == "last" and int(frames) <= 1:
+                continue
+            entries.append((None if ref else (0 if slot == "first" else int(frames) - 1), k))
     keyframes, references = [], []
     for idx, k in entries:
         slot, path = k.get("slot"), k["path"]
