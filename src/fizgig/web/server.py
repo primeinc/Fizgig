@@ -3159,6 +3159,24 @@ def _upload_part_lock(part):
         return _upload_part_locks.setdefault(part, threading.Lock())
 
 
+def _cleanup_completed_training_parts(dest, name):
+    """Best-effort stale upload cleanup once the destination is complete."""
+    if not os.path.isfile(os.path.join(dest, name)):
+        return
+    prefix = f".{name}."
+    try:
+        with os.scandir(dest) as entries:
+            for entry in entries:
+                if (entry.name.startswith(prefix) and entry.name.endswith(".part")
+                        and re.fullmatch(r"[A-Za-z0-9_-]{12,80}", entry.name[len(prefix):-5])):
+                    try:
+                        os.unlink(entry.path)
+                    except OSError:
+                        pass  # an active writer or denied cleanup must not change publication
+    except OSError:
+        pass
+
+
 def upload_status(folder, name, single, size, mtime=None, into="", upload_id=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
@@ -3166,6 +3184,8 @@ def upload_status(folder, name, single, size, mtime=None, into="", upload_id="")
     name, ext, dest, tmp = _upload_target(folder, name, single, into)
     tmp = _training_upload_part(tmp, into, upload_id)
     final = os.path.join(dest, name)
+    if into:
+        _cleanup_completed_training_parts(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
         return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
@@ -3183,10 +3203,7 @@ def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=N
     with _upload_part_lock(tmp):
         final = os.path.join(dest, name)
         if into and os.path.exists(final):
-            try:
-                os.remove(tmp)  # an orphaned losing resume cannot complete once final exists
-            except FileNotFoundError:
-                pass
+            _cleanup_completed_training_parts(dest, name)
             raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
         have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
         if offset != (0 if offset == 0 else have):
@@ -3256,8 +3273,16 @@ def _publish_upload_no_replace(tmp, final):
             err = ctypes.get_errno()
             if err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
                 raise OSError(err, os.strerror(err), final)
-    os.link(tmp, final)  # safe fallback on filesystems that support links
-    os.remove(tmp)
+    try:
+        os.link(tmp, final)  # atomic fallback where links are supported
+    except OSError as exc:
+        if exc.errno in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+            raise ValueError("This training filesystem cannot safely publish files without replacement.") from exc
+        raise
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass  # the complete published inode is authoritative; cleanup is best effort
 
 
 def _finish_upload(name, ext, dest, tmp, single, into=False):
@@ -3305,6 +3330,7 @@ def _finish_upload(name, ext, dest, tmp, single, into=False):
             # same directory, so both names refer to the completed bytes until unlink.
             try:
                 _publish_upload_no_replace(tmp, final)
+                _cleanup_completed_training_parts(dest, name)
             except FileExistsError:
                 try:
                     os.remove(tmp)
