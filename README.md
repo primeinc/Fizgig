@@ -191,7 +191,9 @@ Setup (which face model to use and how to get it), numbers and limitations are i
 
 Needs an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm, Windows 10/11 or Linux, Python 3.11–3.13, and 32 GB of system RAM recommended. Full requirements, AMD ROCm and model downloads: [docs/INSTALL.md](docs/INSTALL.md).
 
-Clone the repo rather than downloading the ZIP (the updater pulls with git):
+The maintained fork is `primeinc/Fizgig`. You can use a [Git-aware Windows install bundle](https://github.com/primeinc/Fizgig/actions/workflows/windows-install-bundle.yml) from its successful Actions run (download artifact **Fizgig-Windows-Installer**), extract it, and run `install_fizgig.bat`. This is a source-and-installer bundle, **not** a precompiled Windows executable: it needs Python, Git for updates, and downloads its own dependencies/models.
+
+Alternatively, clone the repo instead of downloading GitHub's auto-generated source ZIP (the updater pulls with Git):
 
 ```bash
 git clone https://github.com/primeinc/Fizgig.git
