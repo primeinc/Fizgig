@@ -392,7 +392,8 @@ def main():
     # Older installers overwrote the tracked launchers; restore them so they never block the pull.
     for launcher in (("Launch Fizgig AMD.bat", "run_fizgig.bat") if rocm else ("run_fizgig.bat",)):
         quiet(["git", "checkout", "--", launcher])
-    run(["git", "pull"])
+    if run(["git", "pull", "--ff-only"]) != 0:
+        fail("Git update failed. Existing files may have conflicts or local edits. Review the Git error above and resolve it before retrying; dependencies were not changed by this updater.")
     choose(rocm)                  # after the pull: requirements.txt now says which PyTorch this version wants
     print()
     print("Installing/updating dependencies...")
