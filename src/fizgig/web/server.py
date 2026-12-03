@@ -1186,6 +1186,18 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
     return notes
 
 
+def _capture_caption_selection(values, previous=None):
+    """Keep the selected named instruction with the existing run settings (not a new training preset).
+    A queue edit keeps the queued association, and a new run uses the current Captions selection.
+    """
+    values = dict(values or {})
+    if "__caption_instruction" not in values:
+        values["__caption_instruction"] = (previous.get("__caption_instruction", {"task": ""})
+                                           if previous is not None else
+                                           captions.recaption_selection(load_state().get("captions")))
+    return values
+
+
 def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None):
     """models: {pref key: path} in place of Preferences' (a run moved here trains on the files it was checked on)."""
     if family_key == refmod.KEY:
@@ -1210,6 +1222,10 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
     captioner = captioner_for(prefs)
+    caption_state = load_state().get("captions") or {}
+    selection = values.get("__caption_instruction")
+    if not isinstance(selection, dict):
+        selection = captions.recaption_selection(caption_state)
     raw_ovr = prefs.get("caption_qwen_instructions")
     inputs = form.inputs(
         desc, values, models={**{k: pref_path(prefs, k) for k in form.model_keys(desc)}, **(models or {})},
@@ -1219,8 +1235,11 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         inference_int8=str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
         captioner=captioner if captioner and os.path.isfile(captioner) else "",
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
-        caption_concept=str((load_state().get("captions") or {}).get("concept") or ""),
+        caption_concept=str(selection.get("concept", caption_state.get("concept")) or ""),
         send_only_swap=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
+    if (selection.get("task") and inputs.get("loss_watch", {}).get("recaption") and inputs.get("captioner") and
+            not launch.multi_person_on(desc, inputs) and "exhaustive" in inputs.get("recaption_tasks", ())):
+        inputs["caption_overrides"] = captions.recaption_overrides(prefs, selection.get("task"))
     # auto-recaption's trigger word per folder: a sub-folder's or another subject's own (the Captions tab's for it, else
     # the word its captions open with), never the training folder's
     trig = {launch.item_prefix(rel): subject_trigger(f, ext) for rel, f in launch.run_subfolders(desc, inputs)}
@@ -1978,7 +1997,9 @@ def _continue_run(run_id, more="", queue_ok=True, values=None, raw_wait=False):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
-    values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    values = {k: v for k, v in (values or rec.get("values") or {}).items()
+              if not str(k).startswith("__") or k == "__caption_instruction"}
+    values.setdefault("__caption_instruction", {"task": ""})
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2203,6 +2224,8 @@ def _training_waits():
 
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+    if resume or ft_continue:
+        values = _capture_caption_selection(values, previous=values or {})
     with _lock:
         if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
             return {"error": "A run is already going. Stop or pause it first."}
@@ -2344,13 +2367,14 @@ def _queue_starter(item):
         captions.when_done(lambda result, lab=item.get("lora"): webqueue.on_run_ended(result, lab, _queue_starter))
         return True, ""
     try:
-        cid = (item.get("values") or {}).get("__continue")
+        values = _capture_caption_selection(item.get("values"), previous=item.get("values") or {})
+        cid = values.get("__continue")
         with _gpu_wait_lock:
             if _gpu_wait["n"]:                   # a Resume / Continue waiting for Studio starts first
                 return False, "wait-soon: a run waiting for the GPU starts first"
-        r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"],
+        r = (_continue_run(cid, values.get("__more") or "", queue_ok=False, values=values,
                            raw_wait=True) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or "", raw_wait=True))
+             _start(item["family"], values, item.get("image_folder") or "", raw_wait=True))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -4210,12 +4234,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "no mask"}, 404) if data is None else self._send(200, data, "image/png")
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
+        if path == "/api/masks/presets":
+            from fizgig.dataset import mask_recipe
+            return self.json({"presets": mask_recipe.presets()})
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
-            from fizgig.dataset import automask
+            from fizgig.dataset import automask, mask_recipe
             folder = (qs.get("folder") or [""])[0]
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
-            return self.json({"kinds": automask.KINDS, "available": automask.available(),
+            recipe, recipe_error = None, ""
+            if folder and os.path.isdir(folder):
+                try:
+                    recipe = mask_recipe.read_recipe(folder)
+                except (OSError, ValueError) as e:
+                    recipe_error = str(e)
+            job = prep_jobs.status()
+            return self.json({"recipe": recipe, "recipe_error": recipe_error, "presets": mask_recipe.presets(),
+                              "redacted": mask_recipe.redaction_info(folder) if folder and os.path.isdir(folder) else None,
+                              "output_folder": job.get("output_folder", "") if job["folder"] == folder else "",
+                              "kinds": automask.KINDS, "available": automask.available(),
                               "model_here": os.path.isfile(automask.model_path(user_data.MODELS_DIR)),
                               "model_mb": automask.MODEL_MB, "pictures": len(pics), "with_mask": have,
                               "baselines": bool(prep_jobs.look_baselines(folder)) if folder else False,
@@ -4275,7 +4312,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({**{k: it.get(k) for k in ("id", "kind", "image_folder", "lora")},
                                   "body": it.get("body") or {}})
             return self.json({**{k: it.get(k) for k in ("id", "family", "image_folder", "lora")},
-                              "values": {k: v for k, v in (it.get("values") or {}).items() if not str(k).startswith("__")},
+                              "values": {k: v for k, v in (it.get("values") or {}).items()
+                                         if not str(k).startswith("__") or k == "__caption_instruction"},
                               "continues": bool((it.get("values") or {}).get("__continue"))})
         if path == "/api/runs/loss":                 # a run's loss by step (the loss graph); live=1: the run going now
             from fizgig.training import step_log
@@ -5030,9 +5068,11 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                old = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and old is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                vals = _capture_caption_selection(vals, previous=(old.get("values") or {}) if old else None)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
@@ -5146,7 +5186,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "warnings": launch.start_checks(desc, inputs, b.get("image_folder") or "")
                                   if desc is not None and not plan.problems else []})
             if path == "/api/start":
-                fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""
+                fam, vals, folder = b.get("family", ""), _capture_caption_selection(b.get("values")), b.get("image_folder") or ""
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5642,30 +5682,51 @@ class Handler(BaseHTTPRequestHandler):
                     logger.exception("SAM click")
                     return self.json({"error": f"SAM 3.1 couldn't run: {type(e).__name__}: {e}"}, 400)
                 return self.json({"ok": True, "png": "data:image/png;base64," + base64.b64encode(png).decode()})
-            if path == "/api/masks/sam_preview":    # the first two pictures with their SAM masks, nothing written
-                from fizgig.dataset import sammask
+            if path in ("/api/masks/recipe", "/api/masks/preset/save", "/api/masks/preset/load", "/api/masks/preset/delete"):
+                from fizgig.dataset import mask_recipe
+                try:
+                    if path == "/api/masks/recipe":
+                        recipe = mask_recipe.save_recipe(str(b.get("folder") or ""), b.get("recipe"))
+                        return self.json({"ok": True, "recipe": recipe})
+                    if path == "/api/masks/preset/load":
+                        return self.json({"ok": True, "recipe": mask_recipe.load_preset(b.get("name"))})
+                    if path == "/api/masks/preset/delete":
+                        mask_recipe.delete_preset(b.get("name"))
+                    elif not mask_recipe.save_preset(b.get("name"), b.get("recipe"), bool(b.get("overwrite"))):
+                        return self.json({"exists": True})
+                    return self.json({"ok": True, "presets": mask_recipe.presets()})
+                except (ValueError, OSError) as e:
+                    return self.json({"error": str(e)}, 400)
+            if path == "/api/masks/sam_preview":
+                from fizgig.dataset import sammask, mask_recipe
                 import base64
                 import io
                 folder, where = str(b.get("folder") or ""), _sam_info()["path"]
                 if not where:
                     return self.json({"error": "SAM 3.1 isn't here yet: press Download first."}, 400)
-                include, exclude = sammask.split_words(b.get("include")), sammask.split_words(b.get("exclude"))
-                captions.unload()
-                if not include:
-                    return self.json({"error": "Type what the masks should show in Mask these (e.g. person)."}, 400)
+                if not os.path.isdir(folder):
+                    return self.json({"error": "Choose the training folder first."}, 400)
                 try:
-                    shots, fresh = sammask.preview(folder, include, exclude, where, shown=b.get("shown") or [])
+                    mask_recipe.require_source(folder)
+                    recipe = mask_recipe.normalize(b.get("recipe") or {"include": b.get("include"), "exclude": b.get("exclude")})
+                    if not mask_recipe.prompts(recipe):
+                        raise ValueError("Add at least one mask or redaction prompt.")
+                    captions.unload()
+                    subject, detector = prep_jobs.mask_subject_context(folder, recipe["subject_only"])
+                    shots, fresh = sammask.preview_recipe(folder, recipe, where, shown=b.get("shown") or [],
+                                                          names=b.get("names"), view=b.get("view") or "combined",
+                                                          kind=b.get("kind"), index=b.get("index"),
+                                                          subject=subject, detector=detector)
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
                 except Exception as e:
                     logger.exception("SAM preview")
                     return self.json({"error": f"SAM 3.1 couldn't run: {type(e).__name__}: {e}"}, 400)
                 pics = []
-                for name, pic, cover in shots:
+                for shot in shots:
                     buf = io.BytesIO()
-                    pic.save(buf, "JPEG", quality=88)
-                    pics.append({"name": name, "cover": round(cover, 3),
-                                 "src": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+                    shot.pop("image").save(buf, "PNG")
+                    pics.append({**shot, "src": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
                 return self.json({"ok": True, "pictures": pics, "fresh": fresh, "of": len(sammask.pictures(folder))})
             if path == "/api/dupes/status":           # the duplicate groups at a strictness (re-grouped, not re-scanned)
                 try:
@@ -5709,13 +5770,22 @@ class Handler(BaseHTTPRequestHandler):
                     if path == "/api/masks/make":
                         captions.unload()
                         sam = None
-                        if b.get("sam"):
-                            from fizgig.dataset import sammask
-                            sam = {"path": _sam_info()["path"], "include": sammask.split_words(b.get("include")),
-                                   "exclude": sammask.split_words(b.get("exclude"))}
-                        return self.json(prep_jobs.start_masks(folder, str(b.get("kind") or ""),
-                                                               bool(b.get("subject_only")), bool(b.get("overwrite")),
-                                                               sam=sam))
+                        from fizgig.dataset import mask_recipe
+                        mask_recipe.require_source(folder)
+                        recipe = b.get("recipe")
+                        if recipe is not None:
+                            recipe = mask_recipe.normalize(recipe)
+                            kind = recipe["person_kind"]
+                            subject_only = recipe["subject_only"]
+                            if recipe["method"] == "sam3.1":
+                                sam = {"path": _sam_info()["path"], "recipe": recipe}
+                            mask_recipe.save_recipe(folder, recipe)
+                        else:
+                            kind, subject_only = str(b.get("kind") or ""), bool(b.get("subject_only"))
+                            if b.get("sam"):
+                                sam = {"path": _sam_info()["path"], "include": b.get("include"),
+                                       "exclude": b.get("exclude")}
+                        return self.json(prep_jobs.start_masks(folder, kind, subject_only, bool(b.get("overwrite")), sam=sam))
                     return self.json(prep_jobs.look_move(folder, b.get("paths") or [],
                                                          captions.caption_ext(b.get("ext"))))
                 except ValueError as e:
@@ -5788,10 +5858,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/captions/unload":
                 return self.json({"ok": captions.unload()})
             if path == "/api/captions/instruction":
-                ovr = captions.instruction_override(load_prefs(), str(b.get("key") or "custom"),
-                                                    str(b.get("text") or ""))
-                update_prefs({"caption_qwen_instructions": ovr})
-                return self.json({"ok": True})
+                # Read, validate and write under one lock: two simultaneous saves must not lose each other's changes.
+                with _lock:
+                    p = load_prefs()
+                    if b.get("action"):
+                        changes, reply = captions.change_instruction_preset(p, b)
+                    else:
+                        key = str(b.get("key") or "custom")
+                        changes = {"caption_qwen_instructions": captions.instruction_override(p, key, str(b.get("text") or ""))}
+                        reply = {"ok": True}
+                    if changes:
+                        p.update(changes)
+                        _write_json(PREFS_FILE, p)
+                return self.json(reply)
             if path == "/api/royale/render":
                 from fizgig.web import royale
                 fams = {d.key: d for d in royale.families()}

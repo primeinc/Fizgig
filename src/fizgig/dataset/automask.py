@@ -167,6 +167,8 @@ def make_folder(folder, kind, models_dir, *, overwrite=False, subject=None, dete
     """Write a mask for every picture in a folder. subject: (embed(PIL crop) -> vector or None, baseline vectors) to
     keep only the matching person in pictures with several faces; detector: a face finder (detect_from_pil).
     Returns {"made", "kept", "skipped", "no_person"}."""
+    from fizgig.dataset.mask_recipe import require_source
+    require_source(folder)
     seg = Segmenter(ensure_model(models_dir, log))
     counts = {"made": 0, "kept": 0, "skipped": 0, "no_person": 0}
     pics = pictures(folder)

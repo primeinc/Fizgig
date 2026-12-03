@@ -39,16 +39,27 @@ Make masks after resizing and face crops. A crop made later carries its mask wit
 
 ### …make masks of anything, by naming it (SAM 3.1)?
 
-Tick **Use SAM 3.1: masks from words** on the same card. Instead of the list above you type what the masks show:
+Choose **SAM 3.1** on the same card. Add a row for each phrase you want to detect.
 
-- **Mask these**: a few words for each thing, separated by commas: `person`, `hair, face`, `the dog`, `red dress`.
-- **Leave these out** (optional): what to take away from that: `glasses`, `phone`, `hat`.
+- **Mask these:** strength 0–100%. Overlapping inclusions use the maximum weight, not the sum.
+- **Leave these out:** strength 0–100%. The strongest overlapping exclusion reduces the inclusion weight proportionally. With no inclusion rows, the starting mask is the whole picture.
+- **Hard:** an exclusion whose direct training and prior-preservation loss is exactly zero, regardless of the mask floor. Turn on Masked training to use it.
 
-**Preview on 2 pictures** shows the first two pictures with their masks over them before you make any. Then press **Make masks**.
+For example, Person 60%, Face 100%, Clothing excluded 50% yields 100% over the face, 60% over the rest of the person and 30% over overlapping clothing. At full strengths this is the previous union/subtraction behavior. The training floor still applies to ordinary (not hard) weights, and training normalizes each picture's loss.
 
-SAM 3.1 is Meta's Segment Anything model. It finds whatever you name, with sharper edges than the person finder (around hair especially). The first time, press **Download** on the card: it fetches the model (1.75 GB) into Fizgig's models folder, once, and it stays there through updates.
+**Preview on 2 pictures** shows the combined grayscale mask. Use each row's Inspect control to view its raw detection, weighted mask or overlay. The preview lists instance counts, model scores and covered area. Inspection does not change saved training masks. Changing a strength recomposes cached detections; new phrases need inference. The bounded in-memory cache can be evicted or lost at restart.
 
-It runs on the GPU, a fraction of a second a picture once it has loaded; on a computer without one it takes several seconds a picture. Make masks when nothing is training. **Only my subject** works with it too.
+Recipes save with the current dataset in `fizgig_masks.json`. Save a named recipe to reuse it on another dataset; loading a preset copies its settings, not a live reference. Changes to a recipe do not change existing mask files until you make masks again. Existing manually painted masks are preserved unless you request replacement.
+
+SAM 3.1 is Meta's Segment Anything model. The first time, press **Download** on the card: it fetches the model (1.75 GB) into Fizgig's models folder. Make masks when nothing is training. **Only my subject** works with it too.
+
+### …remove something from the actual training pictures?
+
+Add phrases under **Redact these**, select a replacement color and padding, then preview **Redacted image**. Redaction overwrites the detected pixels (including transparency), before latent encoding. By default it also hard-excludes those pixels from loss. The **Create redacted dataset** button writes a new sibling folder and keeps your source images and captions untouched. Select **Use redacted dataset** and caption that new folder before caching/training it. Old captions and latent caches are not copied. A redacted dataset records its applied recipe and source in `fizgig_redaction.json`. Automatic mask generation and SAM previews must run on the original source, not on already-redacted pixels; use **Open source dataset** to return to it.
+
+A model can miss an object or its edges: inspect the generated pictures, including any no-match warnings. Redaction removes the detected source pixels, not necessarily every clue to the object's identity or shape. This feature is for still images, not video/audio. A hard loss exclusion alone does not hide content from the model's input.
+
+Hard exclusions also bypass H3 reference-distillation errors and the separate unmasked DOP (Differential Output Preservation) pass on those pictures. The remaining image can still affect model attention and encoding; zero direct loss is not semantic invisibility. Hard-exclusion masks store an alpha plane and PNG metadata in the same `-masklabel.png` file. Keep them in Fizgig or an editor that preserves both. Ordinary grayscale masks still work. Fizgig's mask editor preserves hard regions; regenerate the recipe to change them.
 
 ### …keep only my subject when there are other people in the picture?
 
@@ -85,11 +96,21 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 
 **A mask Fizgig won't use.** These are named under the tick and in the training log, and their pictures train without a mask:
 
-- **All black.** It leaves nothing to train on.
+- **All-black ordinary mask.** It leaves nothing to train on. An explicit all-black SAM recipe mask instead skips that picture in masked training. Hard-exclusion and explicit-skip masks require Masked training; Start will not silently treat them as ordinary pictures.
 - **Not its picture's shape.** The picture was cropped or rotated after the mask was made.
+- **Unreadable ordinary mask.** Detail crops and LoRA Isolation retain the photo rather than failing solely because its ordinary mask cannot be opened. Detail-crop refresh also removes stale derived masks when the source mask cannot be decoded. Recognizable generated masks with invalid hard-exclusion metadata remain errors; they must not be silently treated as unmasked photos. A file whose header is unreadable cannot identify itself as generated; keep the original recipe and regenerate damaged masks before training.
 
 **Masks go with their pictures.** Remove on the Captions tab, Move Marked in the Look Filter, Image Prep's resize and face crops, Move a run and a training share all take a picture's mask along.
 
 **Each picture counts the same.** A picture with a small mask isn't trained more weakly than one with a big mask: the loss is scaled so every picture's weight is the same as without masks.
 
 **The saved LoRA says it was masked.** Its metadata carries `ss_masked_training`, `ss_mask_floor` and how many pictures had a mask.
+
+### Inference reuse
+
+Multiple uncached text prompts share the existing SAM detector's cached image backbone. Each distinct phrase still runs its own text-conditioned detection and refinement. While detections remain in the bounded in-memory cache, changing strengths, exclusion modes and redaction colors recomposes them without loading SAM again. The real-checkpoint acceptance test compares the shared-trunk detector against the original full-forward result and exercises overlapping person/face prompts.
+
+
+### Training memory (upstream 9.9.2)
+
+This branch integrates [Fizgig 9.9.2](https://github.com/shootthesound/Fizgig/tree/e011d1f6e23567792e95c0e76c587e285f3ecf51). Its shared trainer enables CPU EMA shadows in both regular and short-run EMA modes when the automatic precision/swap planner retains a tight 4-bit fit with EMA enabled (upstream [#422](https://github.com/shootthesound/Fizgig/issues/422), `families/train.py::train_family`, `training/ema.py::EMAWeights`). A shared-weight merge waits for any pending EMA update before touching its shadow. This is the upstream conditional memory policy, not unconditional CUDA offloading or a measured VRAM guarantee for this branch.

@@ -225,10 +225,16 @@ def _offered(captioner):
             if not (isinstance(d.files, _captioners.PrefFile) and d.files.pref == "captioner" and not captioner)]
 
 
-def options(prefs, captioner, secondary=""):
-    """The captioners (label, kind, tasks, whether each follows an instruction), the default (Qwen3-VL when its file is
-    set), and each instruction task's text (the edited one if there is one), its shipped text and its suggested
-    length. secondary: the secondary captioning model's file when it is the one captioning."""
+SAVED_INSTRUCTION_PREFIX = "saved:"
+
+
+def _instruction_presets(prefs):
+    raw = prefs.get("caption_instruction_presets")
+    return dict(raw) if isinstance(raw, dict) else {}
+
+
+def instruction_tasks(prefs):
+    """The existing editable tasks and the user's independent named instructions."""
     tasks, default = _tasks()
     ovr = _overrides(prefs)
     qwen = []
@@ -238,6 +244,99 @@ def options(prefs, captioner, secondary=""):
     custom_builtin = tasks[default][1]
     qwen.append({"key": "custom", "label": CUSTOM_TASK, "tokens": tasks[default][2], "builtin": custom_builtin,
                  "instruction": str(ovr.get("custom") or "").strip() or custom_builtin, "edited": bool(ovr.get("custom"))})
+    for name, preset in sorted(_instruction_presets(prefs).items(), key=lambda item: item[0].casefold()):
+        if not isinstance(preset, dict) or not isinstance(preset.get("instruction"), str) or not preset["instruction"].strip():
+            continue
+        qwen.append({"key": SAVED_INSTRUCTION_PREFIX + name, "label": name, "tokens": tasks[default][2],
+                     "instruction": preset["instruction"], "saved": True, "edited": True,
+                     "exhaustive_override": preset.get("exhaustive_override") or ""})
+    return qwen
+
+
+def change_instruction_preset(prefs, body):
+    """Validate a named save/update/delete. Return (preference changes, reply); no write on a confirmation request."""
+    name = body.get("name")
+    if not isinstance(name, str):
+        raise ValueError("Type a name for this instruction.")
+    name = name.strip()
+    if not name or len(name) > 100 or any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise ValueError("Use a name of 1 to 100 characters without control characters.")
+    if name.casefold().startswith(SAVED_INSTRUCTION_PREFIX):
+        raise ValueError("Choose another name.")
+    presets = _instruction_presets(prefs)
+    existing = next((n for n in presets if n.casefold() == name.casefold()), None)
+    action = body.get("action")
+    if action == "delete_preset":
+        if existing is None:
+            raise ValueError("That saved instruction no longer exists.")
+        key = SAVED_INSTRUCTION_PREFIX + existing
+        refs = sorted(n for n, p in presets.items() if n != existing and isinstance(p, dict)
+                      and p.get("exhaustive_override") == key)
+        if refs and body.get("clear_references") is not True:
+            return {}, {"references": refs}
+        del presets[existing]
+        for n in refs:
+            presets[n] = {**presets[n], "exhaustive_override": ""}
+        return {"caption_instruction_presets": presets}, {"ok": True}
+    if action not in ("save_preset", "update_preset"):
+        raise ValueError("Unknown saved instruction action.")
+    if action == "update_preset" and existing is None:
+        raise ValueError("That saved instruction no longer exists. Use Save as to create it again.")
+    reserved = {"custom", CUSTOM_TASK.casefold()}
+    reserved.update(t["label"].casefold() for t in instruction_tasks(prefs) if not t.get("saved"))
+    reserved.update(t[0].casefold() for d in _captioners.CAPTIONERS for t in d.prompt_types)
+    if name.casefold() in reserved:
+        raise ValueError("That name belongs to an existing task. Choose another name.")
+    instruction = body.get("text")
+    if not isinstance(instruction, str) or not instruction.strip():
+        raise ValueError("Type an instruction first.")
+    target = body.get("exhaustive_override") or ""
+    if not isinstance(target, str):
+        raise ValueError("Choose an Exhaustive detail override from the task list.")
+    name = existing if existing is not None else name
+    key = SAVED_INSTRUCTION_PREFIX + name
+    if target and (target == key or target not in {t["key"] for t in instruction_tasks(prefs)}):
+        raise ValueError("Choose a different existing instruction for the Exhaustive detail override.")
+    if existing is not None and action == "save_preset" and body.get("overwrite") is not True:
+        return {}, {"exists": True}
+    presets[name] = {"instruction": instruction, "exhaustive_override": target}
+    return {"caption_instruction_presets": presets}, {"ok": True, "key": key}
+
+
+def recaption_selection(caption_state):
+    """Only a named instruction adds a run-specific association; ordinary tasks keep their old behavior."""
+    state = caption_state if isinstance(caption_state, dict) else {}
+    task = state.get("task")
+    if isinstance(task, str) and task.startswith(SAVED_INSTRUCTION_PREFIX):
+        return {"task": task, "concept": str(state.get("concept") or "")}
+    return {"task": ""}
+
+
+def recaption_overrides(prefs, selected_task):
+    """A launch-local override of Exhaustive detail, never a mutation of the original task.
+    Follow the selected preset's association once; the target's own association is irrelevant.
+    """
+    raw = prefs.get("caption_qwen_instructions")
+    overrides = dict(raw) if isinstance(raw, dict) else {}
+    if not str(selected_task or "").startswith(SAVED_INSTRUCTION_PREFIX):
+        return overrides
+    tasks = {t["key"]: t for t in instruction_tasks(prefs)}
+    selected = tasks.get(selected_task)
+    if not selected:
+        raise ValueError("The selected saved caption instruction no longer exists. Choose another task in Captions.")
+    target = selected.get("exhaustive_override")
+    if target:
+        chosen = tasks.get(target)
+        if not chosen or target == selected_task:
+            raise ValueError("The Exhaustive detail override is missing or invalid. Edit the saved instruction in Captions.")
+        overrides["exhaustive"] = chosen["instruction"]
+    return overrides
+
+
+def options(prefs, captioner, secondary=""):
+    """Captioner choices and their existing editable and named instruction tasks."""
+    tasks, default = _tasks()
+    qwen = instruction_tasks(prefs)
     offered = _offered(captioner)
     qwen_label = _captioners.get(QWEN_KEY).label
     return {"models": [d.label for d in offered],

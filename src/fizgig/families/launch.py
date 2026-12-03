@@ -2179,10 +2179,25 @@ def start_problems(desc, inputs):
         out += checks.training_folder(f, _s(v.get("caption_ext", ".txt")), media_exts=exts,
                                       label=f"the sub-folder {rel}")
         out += clip_problems(desc, f)
-    if masked_on(desc, v) and not mask_report(desc, v)["with"]:
-        out.append("Masked training is on, but no picture in the training folder has a mask it can use. Save each "
-                   "mask beside its picture with -masklabel added to the name (photo.jpg -> photo-masklabel.png: "
-                   "white = train, black = mostly ignore), or untick Masked training.")
+    if not masked_on(desc, v) and not slider_on(desc, v, "prompts"):
+        from fizgig.dataset.masks import strict_mask_paths
+        strict = strict_mask_paths(mask_folders(desc, v), IMAGE_EXTENSIONS)
+        if strict:
+            out.append("This dataset has hard exclusions or explicit skip masks. Enable Masked training on a "
+                       "model that supports it before starting.")
+    if masked_on(desc, v):
+        rep = mask_report(desc, v)
+        if rep["strict_bad"]:
+            out.append("Generated masks must be regenerated or repaired before training: " + "; ".join(rep["strict_bad"][:5]))
+        if not rep["with"]:
+            out.append("Masked training is on, but no picture in the training folder has a mask it can use. Save each "
+                       "mask beside its picture with -masklabel added to the name (photo.jpg -> photo-masklabel.png: "
+                       "white = train, black = mostly ignore), or untick Masked training.")
+        elif rep["total"] and rep["skipped"] == rep["total"]:
+            other_media = set().union(*(dataset_media(folder) for folder in mask_folders(desc, v))) & set(desc.media) & {"clip", "voice"}
+            if not other_media or multi_person_on(desc, v):
+                out.append("All training pictures are explicitly excluded by generated masks. Change the recipe or "
+                           "paint a nonempty mask before starting.")
     return out
 
 

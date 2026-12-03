@@ -63,3 +63,17 @@ def test_only_the_folders_pictures(tmp_path):
     for name in ("../a.png", "a-masklabel.png", "missing.png", os.path.join(str(tmp_path), "a.png")):
         with pytest.raises(ValueError):
             mask_edit.picture_jpeg(str(tmp_path), name)
+
+
+def test_editing_generated_mask_keeps_hard_regions_and_explicit_skip(tmp_path):
+    from fizgig.dataset import masks
+    Image.new("RGB", (32, 32)).save(tmp_path / "a.png")
+    path = tmp_path / "a-masklabel.png"
+    hard = np.zeros((32, 32), bool)
+    hard[:, :16] = True
+    masks.save_recipe_mask(path, np.ones((32, 32), np.float32), hard)
+    assert mask_edit.save(str(tmp_path), "a.png", _png_url(Image.new("L", (32, 32), 255))) == {"saved": True}
+    np.testing.assert_array_equal(np.asarray(masks.hard_mask(path)) > 0, hard)
+    np.testing.assert_array_equal(np.asarray(masks.read_mask(path)) > 0, ~hard)
+    assert mask_edit.save(str(tmp_path), "a.png", _png_url(Image.new("L", (32, 32)))) == {"saved": True}
+    assert masks.recipe_mask_empty(path) and masks.requires_masked_training(path)

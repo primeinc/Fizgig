@@ -34,33 +34,28 @@ class BlockGroup:
     blocks: list = field(default_factory=list)
 
 
-def weighted_loss(se, *weights):
-    """The mean of per-position squared errors `se` under the per-position weights that apply (each se's shape, or
-    None): an image-pair slider's difference weights, a masked-training mask. Their product is scaled to mean 1 per
-    image, so a picture counts the same however little of it is weighted; se.mean() when none apply."""
+def _weighted_errors(se, weights):
+    """Use fp32 for half-precision weighting, including an entirely excluded token grid."""
+    import torch
     ws = [w for w in weights if w is not None]
     if not ws:
-        return se.mean()
-    w = ws[0].to(se.device, se.dtype)
+        return se
+    dtype = torch.float32 if se.dtype in (torch.float16, torch.bfloat16) else se.dtype
+    w = ws[0].to(se.device, dtype).clamp_min(0)
     for x in ws[1:]:
-        w = w * x.to(se.device, se.dtype)
-    if w.dim() > 1:
-        w = w / w.mean(dim=tuple(range(1, w.dim())), keepdim=True).clamp_min(1e-8)
-    else:
-        w = w / w.mean().clamp_min(1e-8)
-    return (se * w).mean()
+        w = w * x.to(se.device, dtype).clamp_min(0)
+    denom = w.mean(dim=tuple(range(1, w.dim())), keepdim=True) if w.dim() > 1 else w.mean()
+    return torch.where(w > 0, se, 0) * (w / denom.clamp_min(1e-8))
+
+
+def weighted_loss(se, *weights):
+    """Mean squared error, scaled to mean weight 1 per image, or zero for an excluded grid."""
+    return _weighted_errors(se, weights).mean()
 
 
 def picture_losses(se, *weights):
-    """Batch Size above 1: each picture's weighted_loss, `se`'s first dim being the pictures -> (B,). Their mean is
-    weighted_loss over the batch (each picture's weights scaled to mean 1 on its own)."""
-    ws = [w for w in weights if w is not None]
-    if ws:
-        w = ws[0].to(se.device, se.dtype)
-        for x in ws[1:]:
-            w = w * x.to(se.device, se.dtype)
-        se = se * (w / w.mean(dim=tuple(range(1, w.dim())), keepdim=True).clamp_min(1e-8))
-    return se.reshape(se.shape[0], -1).mean(dim=1)
+    """The same normalized loss for each picture in the batch."""
+    return _weighted_errors(se, weights).reshape(se.shape[0], -1).mean(dim=1)
 
 
 def prior_base(prior, loss_mask, forward):
@@ -78,7 +73,9 @@ def with_prior(loss, prior, base, se_base, mw, *weights):
     if base is None or mw is None:
         return loss
     # clamped: a face boost (weights above 1, inside the mask) never makes the outside negative
-    return loss + float(prior.weight) * weighted_loss(se_base, *weights, (1.0 - mw).clamp_min(0.0))
+    import torch
+    outside = torch.where(mw.isneginf(), torch.zeros_like(mw), (1.0 - mw).clamp_min(0.0))
+    return loss + float(prior.weight) * weighted_loss(se_base, *weights, outside)
 
 
 def release_memory():

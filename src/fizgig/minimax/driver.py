@@ -473,9 +473,8 @@ class MiniMaxDriver(FamilyDriver):
             return self._slider_loss(dit, latents, cond, generator, min_t, max_t, diff_ref, diff_weight,
                                      loss_mask=loss_mask, prior=prior)
         teacher = self._teacher_phase()
-        # A distill step trains on the model's own picture, not on the photograph, so masked training does not apply
-        # to it (compute_distill_loss takes no loss_mask): a run that distills also masks takes the mask on its
-        # ordinary steps only.
+        # The teacher and student predict on the same spatial grid, so distillation must respect the same
+        # training weights and hard exclusions as ordinary photo steps.
         if (getattr(self, "_distill", False) and (teacher or not self._p1) and "ref_hidden_states" in cond
                 and not cond.get("audio_only")):
             # the old distillation step: teacher = base + frozen adapters WITH the reference, trainable LoRA off;
@@ -488,7 +487,8 @@ class MiniMaxDriver(FamilyDriver):
             loss, s = compute_distill_loss(dit, _TrainableOff(self._net), lat, cond["hidden_states"].to(DTYPE),
                                            text_ref=cond["ref_hidden_states"].to(DTYPE), ref_latents=[rz],
                                            text_token_tags=cond["ref_token_tags"],
-                                           distill_weight=1.0 if teacher else self._dw, shift=self._shift())
+                                           distill_weight=1.0 if teacher else self._dw, shift=self._shift(),
+                                            loss_mask=loss_mask)
             return loss, {"t": float(s)}
         lat = latents if latents.dim() == 5 else latents.unsqueeze(2)          # (1, 24, T, H, W)
         _pt, ph, pw = getattr(dit, "patch_size", (1, 2, 2))

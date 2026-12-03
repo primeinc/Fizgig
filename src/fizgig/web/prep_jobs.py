@@ -129,7 +129,8 @@ def busy() -> bool:
 def status(since=0):
     with _lock:
         log = _job["log"]
-        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log)}
+        return {"state": _job["state"], "folder": _job["folder"], "log": log[since:], "size": len(log),
+                "output_folder": _job.get("output_folder", "")}
 
 
 def _log(text):
@@ -149,7 +150,7 @@ def start(folder, mode, mp, face_label, padding, replace, crops_only=False, min_
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), output_folder="")
 
     def work():
         try:
@@ -369,18 +370,36 @@ def look_baselines(folder):
     return paths if len(paths) == 3 and all(os.path.isfile(p) for p in paths) else []
 
 
+def mask_subject_context(folder, subject_only):
+    if not subject_only:
+        return None, None
+    bases = look_baselines(folder)
+    if not bases:
+        raise ValueError("Keeping only your subject needs the Look Filter's 3 baselines first.")
+    if not faces_available():
+        raise ValueError("Face detection isn't installed on this machine.")
+    emb = face_embedder()
+    vecs = [v for v in (emb.embed_pil(_open_rgb(b))[0] for b in bases) if v is not None]
+    if not vecs:
+        raise ValueError("no face found in the Look Filter's baselines")
+    return (lambda crop: emb.embed_pil(crop)[0], vecs), _face_detector()
+
+
 def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None):
     """Masks for every picture in the training folder (dataset/automask.py), as a prep run: the same log and state.
     sam: {"path", "include", "exclude"} to make them with SAM 3.1 from words instead (dataset/sammask.py)."""
-    from fizgig.dataset import automask
+    from fizgig.dataset import automask, mask_recipe
     from fizgig.user_data import MODELS_DIR
     if not folder or not os.path.isdir(folder):
         raise ValueError("Choose the training folder on the Start tab first.")
+    mask_recipe.require_source(folder)
     if sam is not None:
         if not sam.get("path"):
             raise ValueError("SAM 3.1 isn't here yet: press Download on the masks card.")
-        if not sam.get("include"):
-            raise ValueError("Type what the masks should show in Mask these (e.g. person).")
+        recipe = mask_recipe.normalize(sam.get("recipe") or {"include": sam.get("include"), "exclude": sam.get("exclude")})
+        if not mask_recipe.prompts(recipe):
+            raise ValueError("Add at least one mask or redaction prompt.")
+        sam = {**sam, "recipe": recipe}
     elif kind not in automask.KINDS:
         raise ValueError("Pick what the masks should show.")
     elif not automask.available():
@@ -396,28 +415,22 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None):
             raise ValueError("A prep run is already going.")
         if _look["state"] == "running":
             raise ValueError("The Look Filter is scanning. Wait for it to finish.")
-        _job.update(state="running", log="", folder=folder, started=time.time())
+        _job.update(state="running", log="", folder=folder, started=time.time(), output_folder="")
     from fizgig.dataset.masks import STOP
     STOP.clear()
 
     def work():
         try:
-            what = (f"with SAM 3.1, {', '.join(sam['include'])}"
-                    + (f" without {', '.join(sam['exclude'])}" if sam["exclude"] else "")) if sam is not None                 else automask.KINDS[kind].lower()
+            what = ("with SAM 3.1: " + ", ".join(mask_recipe.prompts(sam["recipe"]))) if sam is not None else automask.KINDS[kind].lower()
             _log(f"Making masks: {what}"
                  + (" - only your subject where there are several people" if subject_only else "")
-                 + (" (replacing masks already there)" if overwrite else " (masks already there are kept)") + "\n\n")
-            subject = det = None
-            if subject_only:
-                emb = face_embedder()
-                vecs = [v for v in (emb.embed_pil(_open_rgb(b))[0] for b in bases) if v is not None]
-                if not vecs:
-                    raise ValueError("no face found in the Look Filter's baselines")
-                subject, det = ((lambda crop: emb.embed_pil(crop)[0]), vecs), _face_detector()
+                 + (" (new redacted dataset)" if sam is not None and sam["recipe"]["redact"] else
+                    " (replacing masks already there)" if overwrite else " (masks already there are kept)") + "\n\n")
+            subject, det = mask_subject_context(folder, subject_only)
             if sam is not None:
                 from fizgig.dataset import sammask
-                c = sammask.make_folder(folder, sam["include"], sam["exclude"], sam["path"], overwrite=overwrite,
-                                        subject=subject, detector=det, log=_log)
+                c = sammask.make_folder(folder, [], [], sam["path"], overwrite=overwrite,
+                                        subject=subject, detector=det, log=_log, recipe=sam["recipe"])
             else:
                 c = automask.make_folder(folder, kind, MODELS_DIR, overwrite=overwrite, subject=subject, detector=det,
                                          log=_log)
@@ -429,6 +442,10 @@ def start_masks(folder, kind, subject_only=False, overwrite=False, sam=None):
                  + ". Check them on the Captions tab (Show mask); paint over any that are wrong.\n"
                  + ("To remake the ones kept, tick Replace masks already there and press Make masks again.\n"
                     if c["kept"] else ""))
+            with _lock:
+                _job["output_folder"] = c.get("output_folder", "")
+            if st and sam is not None and sam["recipe"]["redact"]:
+                _log("Redaction cancelled; no partial dataset was published. Originals unchanged.\n")
             end = "done"
         except Exception as e:
             _log(f"\nERROR: making masks failed — {type(e).__name__}: {e}\n")

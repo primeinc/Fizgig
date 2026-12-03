@@ -431,7 +431,7 @@
               <div class="card-title">Masks for masked training (optional)</div>
               <div class="card-desc">Makes a black-and-white mask for each picture, for the Training tab's Masked
                 training: what you want the LoRA to learn is white, the rest black. Each is saved beside its picture as
-                photo-masklabel.png; the pictures themselves don't change.</div>
+                photo-masklabel.png. SAM redaction, when requested, writes a separate training dataset.</div>
               <div class="card-content">
                 <div class="field-hint" id="maskInfo"></div>
                 <div class="mask-step">1. How the masks are made</div>
@@ -441,15 +441,42 @@
                 <div class="field-hint" id="maskMethodHint"></div>
                 <div class="mask-sam-state" id="maskSamState" style="display:none"></div>
                 <div class="mask-step">2. What the masks show</div>
+                <div id="maskRecipePresets"></div>
+                <div class="field-hint" id="maskRecipeSaved" aria-live="polite"></div>
                 <div id="maskSamBox" style="display:none">
-                  <div class="field-row"><span class="field-label">Mask these:</span>
-                    <input type="text" id="maskSamInclude" class="w-path" placeholder="e.g. person" value="person"></div>
-                  <div class="field-row"><span class="field-label">Leave these out:</span>
-                    <input type="text" id="maskSamExclude" class="w-path" placeholder="optional, e.g. glasses, phone"></div>
-                  <div class="field-hint">A few words for each thing, separated by commas (person, the handbag, the dog).
-                    Everything in Mask these is white, then anything in Leave these out is taken away.</div>
-                  <div class="field-row"><button class="btn" id="maskSamPreview">Preview on 2 random pictures</button>
-                    <span class="field-hint" id="maskSamPrevState"></span></div>
+                  <div class="mask-recipe-group">
+                    <span class="field-label">Mask these</span>
+                    <div id="maskSamInclude" class="mask-recipe-rows"></div>
+                    <button class="btn btn-sm" type="button" data-mask-add="include">+ Include prompt</button>
+                  </div>
+                  <div class="mask-recipe-group">
+                    <span class="field-label">Leave these out</span>
+                    <div id="maskSamExclude" class="mask-recipe-rows"></div>
+                    <button class="btn btn-sm" type="button" data-mask-add="exclude">+ Exclude prompt</button>
+                    <div class="field-hint">Hard exclude gives zero direct loss, even with a training floor or masked prior.</div>
+                  </div>
+                  <div class="mask-recipe-group">
+                    <span class="field-label">Redact these</span>
+                    <div id="maskSamRedact" class="mask-recipe-rows"></div>
+                    <button class="btn btn-sm" type="button" data-mask-add="redact">+ Redact prompt</button>
+                    <div class="field-row">
+                      <label for="maskRedactColor">Replacement color</label><input type="color" id="maskRedactColor" value="#000000">
+                      <label for="maskRedactPadding">Padding (pixels)</label><input type="number" id="maskRedactPadding" min="0" max="256" step="1" value="4">
+                    </div>
+                    <label class="checkbox-label"><input type="checkbox" id="maskRedactLoss" checked> Exclude redacted pixels from loss</label>
+                    <div class="field-hint">Creates a fresh sibling dataset; originals and existing captions are untouched. Inspect the result, then caption the new images. SAM can miss objects.</div>
+                  </div>
+                  <div class="field-hint">Weights: strongest inclusion, reduced by the strongest overlapping exclusion. With no inclusion rows, the whole image is the starting mask.</div>
+                  <div class="field-row">
+                    <label for="maskPreviewMode">Inspect</label>
+                    <select id="maskPreviewMode" aria-label="Mask preview mode">
+                      <option value="combined">Combined mask</option><option value="combined_overlay">Combined overlay</option><option value="raw">Raw selected mask</option>
+                      <option value="weighted">Weighted selected mask</option><option value="overlay">Selected overlay</option>
+                      <option value="redacted">Redacted image</option><option value="original">Original image</option>
+                    </select>
+                    <button class="btn" id="maskSamPreview">Preview on 2 random pictures</button>
+                    <span class="field-hint" id="maskSamPrevState" aria-live="polite"></span>
+                  </div>
                   <div class="mask-sam-previews" id="maskSamPreviews"></div>
                 </div>
                 <div id="maskKinds"></div>
@@ -468,6 +495,8 @@
                   The first time, it downloads Google's person finder (16 MB).</span><br><br>Check the masks on the Captions tab: a picture
                   with a mask has a Show mask button. A mask that's wrong can be painted over in any editor, or
                   deleted (the picture then trains as normal).</div>
+                <div id="maskRedactedSource" class="field-row" style="display:none"></div>
+                <div id="maskRedactedOutput" class="field-row" style="display:none"></div>
                 <pre class="console-terminal prep-log" id="maskLog" style="display:none"></pre>
                 <details class="mask-edit" id="maskEdit">
                   <summary><span class="me-sum-title">4. Edit masks</span><span class="me-sum-sub">Check and fix
@@ -475,7 +504,7 @@
                   <div class="field-hint">Paint over a mask that's wrong, or make one by hand. White is what the LoRA
                     learns. Each picture's mask is saved beside it as photo-masklabel.png: when you press
                     <b>Save now</b>, and on its own when you move to another picture, change the filter, close Edit
-                    masks or leave this tab. A mask saved all black is deleted (the picture then trains as normal).</div>
+                    masks or leave this tab. Clearing a manual mask removes it; a generated weighted mask saved all black skips that picture in masked training. Hard exclusions are retained when painting.</div>
                   <div class="me-bar">
                     <button class="btn btn-sm" id="mePrev" title="Previous picture (←)">←</button>
                     <span class="me-count" id="meCount"></span>
@@ -612,12 +641,20 @@
               <div class="field-row"><span class="field-label">Task:</span>
                 <select id="capTask" class="w-combo-lg"></select>
                 <button class="btn" id="capEditInstr">Edit instructions…</button></div>
+              <div class="field-hint" id="capQueuedInstructionHint" style="display:none"></div>
               <div id="capInstrBox" style="display:none">
                 <div class="field-hint" id="capInstrHint"></div>
                 <textarea id="capInstr" rows="8"></textarea>
+                <div class="field-row" id="capOverrideRow" style="display:none">
+                  <label class="field-label" for="capExhaustiveOverride">Exhaustive detail prompt override:</label>
+                  <select id="capExhaustiveOverride" class="w-combo-lg"></select>
+                  <span class="field-hint">When this saved instruction is selected, auto-recaption uses this instruction instead of Exhaustive detail (person or character). None keeps the usual behavior.</span></div>
                 <div class="field-row"><button class="btn btn-primary" id="capInstrSave">Save instructions</button>
                   <button class="btn" id="capInstrReset">Back to the shipped text</button>
+                  <button class="btn" id="capInstrSaveAs">Save as…</button>
+                  <button class="btn" id="capInstrDelete" style="display:none">Delete</button>
                   <span class="field-hint" id="capInstrStatus"></span></div>
+                <div id="capPresetAsk"></div>
               </div>
               <div class="field-row" id="capLengthRow" style="display:none"><span class="field-label">Length:</span>
                 <select id="capLength" class="w-combo"></select>
