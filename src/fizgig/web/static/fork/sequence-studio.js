@@ -7,7 +7,7 @@
   const GLOBAL="Describe consistent subject, setting, appearance and camera across these ordered images. Distinguish uncertainty; return a continuity prompt.";
   const fresh=()=>({version:1,id:uid(),name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
     anchorInstruction:ANCHOR,motionInstruction:MOTION,globalInstruction:GLOBAL,
-    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",assembleFinal:false,assemblyAudio:"silent",captionTokens:512,settingsFamily:"minimax",modelSettings:{},jobs:[]});
+    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",assembleFinal:false,assemblyAudio:"silent",captionTokens:512,canvasManual:false,settingsFamily:"minimax",modelSettings:{},jobs:[]});
   const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
   const join=(...x)=>x.map(v=>String(v||"").trim()).filter(Boolean).join("\n\n");
   const pairs=p=>p.anchors.slice(0,-1).map((a,i)=>{const b=p.anchors[i+1],id=a.id+":"+b.id;return {a,b,id,prompt:p.prompts[id]||""};});
@@ -27,6 +27,8 @@
     if(p.assembleFinal==null)p.assembleFinal=false;
     if(!p.assemblyAudio)p.assemblyAudio="silent";
     if(p.captionTokens==null)p.captionTokens=512;
+    if(p.canvasManual==null)p.canvasManual=false;
+    if(typeof p.canvasManual!=="boolean")throw Error("Invalid canvas preference.");
     num(p.captionTokens,64,2048,"Caption output tokens");
     if(typeof p.assembleFinal!=="boolean"||!["silent","keep"].includes(p.assemblyAudio))throw Error("Invalid pairwise assembly settings.");
     num(p.frames,2,100000,"Frames");const ids=new Set();
@@ -91,7 +93,7 @@
   const nativePair=(want,g)=>Math.max(nativeMin(g),nearest(want,g));
   const maxSteps=L=>Math.max(40,L.base_steps||0);
   const cfgFor=(p,L)=>p.turbo>0&&L.speed_available!==false?L.cfg_fast:L.cfg_full;
-  const settingsKeys=["width","height","steps","turbo","seed","mode","piece","base","checkpoint","lora","scale","sound","negative","override","overrideAuto"];
+  const settingsKeys=["width","height","canvasManual","steps","turbo","seed","mode","piece","base","checkpoint","lora","scale","sound","negative","override","overrideAuto"];
   // Match a source image using the dimensions actually advertised by this model.
   // Prefer aspect match; use area only to resolve near-equivalent candidates.
   function fitCanvas(ratio,L,p){
@@ -109,7 +111,7 @@
   function modelSettings(p,L){
     if(p.settingsFamily!==L.key){
       p.modelSettings={...p.modelSettings,[p.settingsFamily]:Object.fromEntries(settingsKeys.map(k=>[k,p[k]]))};
-      const defaults={width:Number(L.size[0]),height:Number(L.size[1]),steps:L.speed_available===false?L.base_steps:(L.steps||L.base_steps),
+      const defaults={width:Number(L.size[0]),height:Number(L.size[1]),canvasManual:false,steps:L.speed_available===false?L.base_steps:(L.steps||L.base_steps),
         turbo:L.speed_available===false?0:(L.speed_strength??0),seed:42,mode:"pairwise",piece:L.pieces||0,base:L.bases[0]||"",
         checkpoint:L.models[0]||"",lora:"",scale:L.default_strength||1,sound:false,
         negative:L.negative_default||"",override:"",overrideAuto:false};
@@ -298,14 +300,14 @@
       speed.value=p.turbo;speed.disabled=L.speed_available===false;
       speed.addEventListener("change",()=>{const next=Number(speed.value),was=p.turbo>0;put(p,"turbo",next);if(was!==(next>0))put(p,"steps",next>0?(L.steps||p.steps):(L.base_steps||p.steps));draw();});
       const dimensions=k=>{const edge=L.clip.edge_multiple||32, values=[...new Set([...L.dims.filter(v=>Number(v)%edge===0),String(p[k])])], n=el("select",{},values.map(v=>el("option",{value:v,text:v+" px"})));
-        n.value=String(p[k]);n.addEventListener("change",()=>put(p,k,Number(n.value)));return n;};
+        n.value=String(p[k]);n.addEventListener("change",()=>{p.canvasManual=true;put(p,k,Number(n.value));});return n;};
       const ratioBtn=btn("Match first keystone aspect",()=>{
         if(!p.anchors.length){say("Add a keystone before matching aspect.",true);return;}
         if(typeof Image!=="function"){say("Image dimensions unavailable in this browser.",true);return;}
         const img=new Image();img.onload=()=>{
           const chosen=fitCanvas(img.naturalWidth/img.naturalHeight,L,p);
           if(!chosen){say("No supported canvas sizes advertised by this model.",true);return;}
-          Object.assign(p,chosen);save();draw();say("Canvas set to "+chosen.width+" × "+chosen.height+".");
+          Object.assign(p,chosen,{canvasManual:true});save();draw();say("Canvas set to "+chosen.width+" × "+chosen.height+".");
         };
         img.onerror=()=>say("Cannot inspect the first keystone image.",true);
         img.src=thumb(p.anchors[0]);
@@ -355,7 +357,7 @@
       if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,a.frame+1);p.anchors.push(a);}
       // First keystone defaults to the closest native canvas aspect, where the
       // browser can inspect the local source. Later uploads never undo manual edits.
-      if(!ref&&p.anchors.length===1&&L&&p.width===Number(L.size[0])&&p.height===Number(L.size[1])&&typeof createImageBitmap==="function"){
+      if(!ref&&p.anchors.length===1&&L&&!p.canvasManual&&typeof createImageBitmap==="function"){
         try{
           const bitmap=await createImageBitmap(f);
           const target=fitCanvas(bitmap.width/bitmap.height,L,p);

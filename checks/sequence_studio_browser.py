@@ -334,6 +334,11 @@ def run(root):
                 # The existing Qwen captioner admits at most eight images per request.
                 page.locator("#seqNew").click()
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(0)
+                # A deliberate canvas choice before uploading photos must not be
+                # silently replaced by automatic first-keystone aspect fitting.
+                page.locator("#seqSettings label").filter(has_text="Width").locator("select").select_option("768")
+                page.locator("#seqSettings label").filter(has_text="Height").locator("select").select_option("640")
+                assert project()["canvasManual"] is True
                 large = root / "twenty"
                 large.mkdir()
                 many = []
@@ -347,6 +352,7 @@ def run(root):
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(20, timeout=30000)
                 expect(page.locator("#seqEditor")).to_be_enabled()
                 before = project()
+                assert (before["width"], before["height"]) == (768, 640)
                 assert [a["name"] for a in before["anchors"]] == [photo.name for photo in many]
                 assert [a["frame"] for a in before["anchors"]] == list(range(0, 20 * 21, 21))
                 expect(page.locator("#seqUseTimes")).to_be_disabled()
