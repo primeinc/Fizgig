@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -3147,7 +3148,7 @@ def _training_upload_part(tmp, into, upload_id):
     return tmp[:-5] + "." + upload_id + ".part"
 
 
-_upload_part_locks = {}
+_upload_part_locks = weakref.WeakValueDictionary()
 _upload_part_locks_guard = threading.Lock()
 
 
@@ -3280,7 +3281,10 @@ def _finish_upload(name, ext, dest, tmp, single, into=False):
             except FileExistsError:
                 os.remove(tmp)
                 raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
-            os.remove(tmp)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass  # the published inode is complete; stale part cleanup is best effort
         else:
             if os.path.exists(final):
                 replaced.append(name)
