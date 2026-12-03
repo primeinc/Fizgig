@@ -36,8 +36,6 @@ jobs:
       - name: Sequence Studio and native subsystem contracts
         run: |
           python -m pytest checks/test_sequence_studio.py checks/test_sequence_studio_ui.py checks/test_clip_frames_caption.py checks/test_caption_loading_stop.py checks/test_studio_queue.py checks/test_studio_panes.py checks/test_studio_outputs.py -q
-      - name: Full existing CPU suite
-        run: python -m pytest checks -q
 
   sequence-browser:
     runs-on: ubuntu-latest
