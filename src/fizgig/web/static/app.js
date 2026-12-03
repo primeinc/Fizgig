@@ -12693,14 +12693,16 @@ const PIECE = 8 * 2 ** 20;
 const intoUploadRetries = new Map(), activeIntoUploadIds = new Set();
 function intoUploadId(params, file) {
   const key = JSON.stringify([params.into, params.name, file.size, file.lastModified || 0]);
-  let id = intoUploadRetries.get(key);
-  if (!id || activeIntoUploadIds.has(id)) {
+  const available = intoUploadRetries.get(key) || [];
+  let id = available.find(token => !activeIntoUploadIds.has(token));
+  if (!id) {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
     id = Array.from(bytes, (v) => v.toString(16).padStart(2, "0")).join("");
+    available.push(id);
+    intoUploadRetries.set(key, available);
   }
   activeIntoUploadIds.add(id);
-  intoUploadRetries.set(key, id);
   return {id, key};
 }
 async function uploadResumable(params, file, onProgress) {
@@ -12743,7 +12745,7 @@ async function uploadResumable(params, file, onProgress) {
   } finally {
     if (identity) {
       activeIntoUploadIds.delete(identity.id);
-      if (completed && intoUploadRetries.get(identity.key) === identity.id) intoUploadRetries.delete(identity.key);
+      if (completed) intoUploadRetries.delete(identity.key);
     }
   }
 }
