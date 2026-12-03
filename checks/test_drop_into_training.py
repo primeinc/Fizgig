@@ -80,6 +80,89 @@ def test_concurrent_same_name_uploads_never_replace_winner(folder):
     assert not list(folder.glob(".race.png.*.part"))
 
 
+def test_completed_upload_does_not_unlink_an_active_competitor(folder):
+    """A winner must not delete a different upload's open staging file."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    reading = threading.Event()
+    release = threading.Event()
+
+    class PausedSource(io.BytesIO):
+        def read(self, n=-1):
+            data = super().read(n)
+            reading.set()
+            assert release.wait(10), "the competing upload never completed"
+            return data
+
+    def slow_upload():
+        return server.save_chunk(
+            "", "active.png", PausedSource(b"AAAA"), 4, 0, 4,
+            into=str(folder), upload_id="test-upload-active-loser",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        losing = pool.submit(slow_upload)
+        try:
+            assert reading.wait(10), "the first upload did not reach its active write"
+            winner = _send(
+                folder, "active.png", b"BBBB",
+                upload_id="test-upload-active-winner",
+            )
+            assert winner["saved"] == ["active.png"]
+            assert (folder / ".active.png.test-upload-active-loser.part").exists()
+        finally:
+            release.set()
+        with pytest.raises(ValueError, match="already has a file"):
+            losing.result(timeout=15)
+    assert (folder / "active.png").read_bytes() == b"BBBB"
+    assert not list(folder.glob(".active.png.*.part"))
+
+
+def test_active_partial_loser_is_reclaimed_when_it_retries(folder):
+    """A partial writer active during winner cleanup must lose its bytes on resume."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    reading = threading.Event()
+    release = threading.Event()
+
+    class PausedSource(io.BytesIO):
+        def read(self, n=-1):
+            data = super().read(n)
+            reading.set()
+            assert release.wait(10), "winner did not finish"
+            return data
+
+    def slow_partial():
+        return server.save_chunk(
+            "", "resume-race.png", PausedSource(b"AAAA"), 4, 0, 8,
+            into=str(folder), upload_id="test-upload-partial-loser",
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        losing = pool.submit(slow_partial)
+        try:
+            assert reading.wait(10)
+            assert _send(
+                folder, "resume-race.png", b"BBBB",
+                upload_id="test-upload-partial-winner",
+            )["saved"] == ["resume-race.png"]
+        finally:
+            release.set()
+        assert losing.result(timeout=15)["have"] == 4
+
+    part = folder / ".resume-race.png.test-upload-partial-loser.part"
+    assert part.read_bytes() == b"AAAA"
+    with pytest.raises(ValueError, match="already has a file"):
+        server.save_chunk(
+            "", "resume-race.png", io.BytesIO(b"AAAA"), 4, 4, 8,
+            into=str(folder), upload_id="test-upload-partial-loser",
+        )
+    assert not part.exists()
+    assert (folder / "resume-race.png").read_bytes() == b"BBBB"
+
+
 def test_resumed_upload_cannot_replace_intervening_winner(folder):
     """Distinct upload sessions retain their own bytes, even after a competing finish."""
     def piece(token, data, offset, total):

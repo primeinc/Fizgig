@@ -1,0 +1,71 @@
+name: Sequence Studio CPU verification
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: sequence-studio-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sequence-cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install existing CPU test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt
+      - name: Compile and parse
+        run: |
+          python -m compileall -q src
+          python checks/js_parse_gate.py
+      - name: Exercise the real Sequence Studio controller
+        run: node checks/sequence_studio_contract.cjs
+      - name: Sequence Studio and native subsystem contracts
+        run: |
+          python -m pytest checks/test_sequence_studio.py checks/test_sequence_studio_ui.py checks/test_clip_frames_caption.py checks/test_caption_loading_stop.py checks/test_studio_queue.py checks/test_studio_panes.py checks/test_studio_outputs.py -q
+      - name: Full existing CPU suite
+        run: python -m pytest checks -q
+
+  sequence-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install existing CPU test dependencies
+        run: |
+          python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r checks/requirements.txt
+      - name: Install browser test runner
+        run: |
+          python -m pip install playwright==1.57.0 "imageio-ffmpeg>=0.5"
+          # GitHub's Linux runner already includes Chrome. Only fetch a browser if absent.
+          if ! command -v google-chrome >/dev/null && ! command -v chromium >/dev/null && ! command -v chromium-browser >/dev/null; then
+            python -m playwright install chromium
+          fi
+      - name: Real Chromium, native HTTP and Studio queue
+        env:
+          FIZGIG_SEQUENCE_ARTIFACT_DIR: ${{ runner.temp }}/sequence-browser
+        run: python checks/sequence_studio_browser.py
+      - name: Browser fixture screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: sequence-browser-fixtures
+          path: ${{ runner.temp }}/sequence-browser
+          if-no-files-found: error
+          retention-days: 7

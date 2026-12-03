@@ -138,6 +138,7 @@ async function boot() {
 // from earlier (an optimizer this model doesn't offer, say) carries over; paths and prompts the preset doesn't set stay.
 // Back on the model a run is training or paused on: that run's own settings instead
 async function chooseFamily(key, fresh = false) {
+  if (window.FizgigSequenceStudio && $("tab-sequence").classList.contains("active")) window.FizgigSequenceStudio.modelChanging();
   try {                                     // the latest saved, in case another open page changed it
     const st = await api("/api/state");
     if (st && st.values && st.values[key]) S.all[key] = st.values[key];
@@ -167,6 +168,7 @@ async function chooseFamily(key, fresh = false) {
   renderAll();
   await refreshState();
   saveState();
+  if (window.FizgigSequenceStudio && $("tab-sequence").classList.contains("active")) await window.FizgigSequenceStudio.open();
 }
 
 // the trigger word is the training folder's (both apps keep one per folder): the Captions tab's box and the
@@ -7766,7 +7768,7 @@ function studioExtraKind() {
   const ref = !!V.references[$("stH3Model").value];
   const slots = ref ? ["ref1", "ref2"] : (V.frame_slots || ["first", "last"]);
   return {video: {frames: studioClipFrames(V), width: w, height: h,
-    steps: Math.max(1, Math.min(40, parseInt($("stH3Steps").value, 10) || 4)),
+    steps: Math.max(1, Math.min(Math.max(40, V.base_steps || 0), parseInt($("stH3Steps").value, 10) || 4)),
     turbo: Math.max(0, Math.min(1.5, Number($("stH3Turbo").value) || 0)), sound: $("stH3Sound").checked,
     speed_boost: !!V.speed_boost && $("stH3Boost").checked, early: $("stH3Early").checked,
     pieces: !!V.pieces && $("stH3Pieces").checked, piece: studioPieceFrames(V),
@@ -13096,6 +13098,7 @@ function showTab(name) {
   if (name === "captions") loadCaptions();
   if (name === "prep") loadPrep();
   if (name === "studio") studioOpen();
+  if (name === "sequence" && window.FizgigSequenceStudio) window.FizgigSequenceStudio.open();
   if (name === "extract") extractOpen();
   if (name === "profiler") profilerOpen();
   if (name === "royale") royaleOpen();
@@ -13841,6 +13844,7 @@ function wire() {
   window.addEventListener("focus", catchUp);
   wireLightbox();
   wireStudio();
+  if (window.FizgigSequenceStudio) window.FizgigSequenceStudio.wire();
   clipLoopInit();                      // the clip panes' Repeat / Ping-pong (Studio and RefMod Toolkit)
   wirePrep();
   dropIntoTraining("tab-prep", () => loadPrep());

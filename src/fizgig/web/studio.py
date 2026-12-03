@@ -249,7 +249,10 @@ def _event(ev):
         try:
             paths = autosave(ev.get("gen", 0))
             if job and on_job_end:
-                on_job_end(job, True, paths)
+                if ev.get("metrics"):
+                    on_job_end(job, True, paths, metrics=ev["metrics"])
+                else:
+                    on_job_end(job, True, paths)
         except Exception as e:                   # a full disk or a folder gone: said, the render still shows
             with _lock:
                 _S["out_said"] = {"error": f"Couldn't save the render: {e}"}
@@ -1286,7 +1289,8 @@ def layout(desc, prefs, pref_path, samples=None):
             "video": {"lengths": [n for n, _ in vc.lengths], "length_frames": dict(vc.lengths),
                       # the model's frame grid, for a length typed in seconds (the Clip row's Other…)
                       "clip": {"fps": desc.clip_spec.fps, "step": desc.clip_spec.frame_step,
-                               "offset": desc.clip_spec.frame_offset, "max": desc.clip_spec.max_frames}
+                               "offset": desc.clip_spec.frame_offset, "max": desc.clip_spec.max_frames,
+                               "edge_multiple": desc.clip_spec.edge_multiple}
                       if desc.clip_spec else None,
                       "length": vc.default_length or vc.lengths[0][0], "dims": [str(d) for d in vc.sizes],
                       "size": [str(d) for d in vc.default_size],
@@ -1294,6 +1298,9 @@ def layout(desc, prefs, pref_path, samples=None):
                       "models": [c.label for c in vc.checkpoints],
                       "references": {c.label: c.references for c in vc.checkpoints},
                       "frame_slots": list(getattr(desc.workbench_engine_class(), "keyframe_slots", ("first", "last"))),
+                       "first_frame_ready": desc.key != "vimoo" or have("vimoo_siglip"),
+                      "indexed_guides": bool(getattr(desc.workbench_engine_class(), "supports_indexed_keyframes", False)),
+                      "speed_available": bool(sp and (have(sp.pref_key) or os.path.isfile(desc.model_path("speed_lora", look) or ""))),
                       # the clip row's own defaults and labels: the confirm regime's steps and speed-LoRA strength,
                       # the speed LoRA's short name ("Turbo", "Distilled"), and Show early where the engine has it
                       "steps": next((int(st) for n, st, _tu in (desc.clip_regimes or ()) if n == "confirm"), None),
