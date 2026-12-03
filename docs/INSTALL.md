@@ -46,7 +46,7 @@ Full fine-tuning (experimental, Krea 2 & MiniMax H3) needs more than the above a
 Clone the repo:
 
 ```bash
-git clone https://github.com/shootthesound/Fizgig.git
+git clone https://github.com/primeinc/Fizgig.git
 cd Fizgig
 ```
 
@@ -59,8 +59,10 @@ Open a terminal in your Fizgig folder and run:
 
 ```bash
 git init
-git remote add origin https://github.com/shootthesound/Fizgig.git
+git remote add origin https://github.com/primeinc/Fizgig.git
 git fetch --depth 1 origin master
+# WARNING: inspect and back up existing edits before replacing tracked files.
+# This destroys uncommitted changes to tracked files.
 git reset --hard FETCH_HEAD
 git branch -M master
 git branch --set-upstream-to=origin/master master

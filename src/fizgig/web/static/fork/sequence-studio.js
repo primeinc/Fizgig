@@ -360,9 +360,14 @@
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;cancelled=false;lock(true,"caption");captionID=t.id;
     try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
+  // Adjacent requests overlap one anchor without exceeding eight images.
+  function globalTasks(){const tasks=[];for(let i=0;i<p.anchors.length;i+=7)
+    tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
+    return tasks;
+  }
   function allTasks(force=false){const tasks=p.anchors.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"anchor",a}))
       .concat(p.refs.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"ref",a})));
-    if(force||!p.global.trim())for(let i=0;i<p.anchors.length;i+=7)tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
+    if(force||!p.global.trim())tasks.push(...globalTasks());
     return tasks.concat(pairs(p).filter(t=>force||!t.prompt.trim()).map(t=>({kind:"transition",...t})));
   }
   async function submit(only){
@@ -506,7 +511,7 @@
     on("seqRecover","click",()=>recover());
     on("seqCaptionAll","click",()=>caption(allTasks()));
     on("seqReanalyzeAll","click",()=>{if(confirm("Replace existing captions, global continuity and transition prompts? This includes manual edits."))caption(allTasks(true));});
-    on("seqGlobalOnly","click",()=>caption(p.anchors.length?[{kind:"global",anchors:p.anchors,append:false}]:[]));
+    on("seqGlobalOnly","click",()=>caption(globalTasks()));
     on("seqCaptionAnchors","click",()=>caption(p.anchors.map(a=>({kind:"anchor",a}))));
     on("seqInferAll","click",()=>caption(pairs(p).map(t=>({kind:"transition",...t}))));
     on("seqCancel","click",async()=>{cancelled=true;say("Cancellation requested.");if(captionID)await cancelCurrent(captionID);});

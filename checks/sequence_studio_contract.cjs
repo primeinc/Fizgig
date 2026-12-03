@@ -39,6 +39,7 @@ async function run(source) {
     if(path==="/api/studio/queue")return q();
     if(path.startsWith("/api/studio/runs?id="))return {item:null,error:"No archived item in test fixture."};
     if(path==="/api/captions/sequence") {
+      check(body.paths.length>=1&&body.paths.length<=8,"Caption POST respects native 8-image limit");
       const id="caption"+(++serial);
       const a=body.paths[0].split("/").pop();
       let text;
@@ -231,6 +232,14 @@ async function run(source) {
   eq(offGrid.frames,141,"Round up native window without editing project timing");
   eq(offGrid.indices,project().anchors.map(a=>a.frame),"Joint window preserves every requested anchor index");
   await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");
+  // Standalone continuity refresh must respect the same worker limit as Analyze All.
+  await $("seqAnchorDrop").fire("drop",{dataTransfer:{files:Array.from({length:7},(_,i)=>({name:"extra"+i+".png",size:100}))},preventDefault(){}});await idle();
+  eq(project().anchors.length,11,"Regression fixture contains more than 8 keystones");
+  const globalStart=calls.length;await $("seqGlobalOnly").click();await idle();
+  const globalCalls=calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").map(c=>c.body.paths);
+  eq(globalCalls.map(a=>a.length),[7,5],"Standalone global refresh batches at server limit");
+  eq(globalCalls[0].at(-1),globalCalls[1][0],"Global batches overlap by one anchor");
+  eq(globalCalls.flat().filter((p,i,all)=>i===0||p!==all[i-1]).length,11,"Every keystone is included once in order");
   return checks;
 }
 

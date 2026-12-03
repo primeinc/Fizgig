@@ -194,7 +194,7 @@ Needs an NVIDIA RTX 30/40/50-series or an AMD Radeon with ROCm, Windows 10/11 or
 Clone the repo rather than downloading the ZIP (the updater pulls with git):
 
 ```bash
-git clone https://github.com/shootthesound/Fizgig.git
+git clone https://github.com/primeinc/Fizgig.git
 cd Fizgig
 ```
 
