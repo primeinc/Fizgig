@@ -1,6 +1,6 @@
 # Sequence Studio: experimental IS2V workbench
 
-This is an isolated, model-aware experiment in the Fizgig web application, not a new model or a replacement for Studio. Baseline: sequence-studio-baseline-20261130 (6882bfb3dde5b973bbb619145cd3723ed0177925). Work on sequence-studio-spike and PR into sequence-studio only.
+This is an experimental, model-aware workbench in the Fizgig web application, not a new model or a replacement for Studio. It originated on `sequence-studio` from baseline `sequence-studio-baseline-20261130` (`6882bfb3dde5b973bbb619145cd3723ed0177925`) and is integrated with the current `master` history for [PR #32](https://github.com/primeinc/Fizgig/pull/32). Future changes use the repository's normal pull-request review and test gates.
 
 ## Start the experiment
 

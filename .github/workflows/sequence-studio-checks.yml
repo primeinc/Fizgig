@@ -2,7 +2,8 @@ name: Sequence Studio CPU verification
 
 on:
   pull_request:
-    branches: [sequence-studio]
+  push:
+    branches: [master]
   workflow_dispatch:
 
 concurrency:
