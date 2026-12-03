@@ -149,3 +149,7 @@ remains available in Studio without hiding its advanced settings.
 Python queue/history tests, browser fixture and existing CPU checks provide
 non-GPU regression coverage. A real GPU reconstruction remains a separate
 acceptance requirement.
+
+**Saved editor snapshots (WI-877):** Each new Sequence render attempt saves one immutable project snapshot with its first submitted job (up to 512 KB). In Runs & outputs, open the specific attempt and choose **Continue editing this saved sequence…** to restore its images, captions, prompts, and generation settings to the editor after explicit replacement confirmation. It creates no new render until the user queues another one. Older jobs created before this feature may have native render settings and output paths without a complete project snapshot; do not claim those can restore their original editor state.
+
+**Pairwise recovery:** Each queued pairwise segment records its zero-based index and expected segment count. Retrying a failed or removed pairwise segment stays in the original attempt and preserves the previous failure record. Assembly only becomes available when every required segment index has a completed version; the user can choose which successful version to use for a segment if multiple exist. New attempts with another strategy remain separate comparison variants. Audio choices and original/tweaked sources are explicit, and no intermediate files are deleted.

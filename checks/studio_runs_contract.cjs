@@ -10,8 +10,8 @@ async function run(source){
     {id:"j2",label:"Transition A to B",status:"failed",model:"H3",seed:43,queued_at:"2026-12-03 00:00",queued_ts:20,
       context:{project_id:"p1",project_name:"Sequence one",run_id:"r2",strategy:"continuation",segment:"A to B",segment_index:"0",segment_count:"2"},
       paths:["/out/two.mp4"],error:"render failed"},
-    {id:"j3",label:"Studio still",status:"waiting",model:"Klein",queued_at:"2026-12-02 20:00",queued_ts:10,
-      context:{},paths:[]}
+    {id:"j3",label:"Studio still",status:"done",model:"Klein",queued_at:"2026-12-02 20:00",queued_ts:10,
+      context:{},paths:["/out/still.png","/out/sample.wav"]}
   ];
   const ids=new Map();
   function el(tag,attrs={},...kids){
@@ -69,6 +69,8 @@ async function run(source){
   check(all.filter(n=>n.attrs.class==="studio-run-attempt").length===3,"Two sequence attempts and a native Studio job");
   check(all.some(n=>n.attrs.class==="studio-run-compare"),"Side-by-side comparison exists for multiple saved video variants");
   check(all.some(n=>n.attrs.class==="studio-run-output"),"Saved output selectors rendered");
+  check(all.some(n=>n.tag==="img"&&n.attrs.src?.includes("still.png")),"Studio image results have a visible preview");
+  check(all.some(n=>n.tag==="audio"&&n.attrs.src?.includes("sample.wav")),"Saved Studio audio can be played");
   const restored=all.find(n=>n.tag==="button"&&n.textContent==="Continue editing this saved sequence…");
   check(!!restored,"Saved attempts expose a project-specific editor restore action");
   await restored.click();await flush();

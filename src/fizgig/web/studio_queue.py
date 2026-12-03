@@ -7,7 +7,7 @@ it. Each finished job is saved into the Studio outputs folder, whatever Save eve
 the newest render). A job naming another model or LoRA loads it first.
 
 When it waits or pauses:
-- Paused by leaving the Studio tab, by a training run starting, or by a restart; nothing resumes it but Resume (the
+- Paused explicitly by the user, by a training run starting, or by a restart; nothing resumes it but Resume (the
   page asks when you come back to Studio). The job rendering when it pauses finishes.
 - Waits (not paused) while a training run, caption job or the Profiler has the GPU, and while a render you asked
   for on the page (or LoRA Royale's) is going.

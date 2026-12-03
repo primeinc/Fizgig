@@ -1216,7 +1216,7 @@
                 <button class="btn btn-sm" id="stQClear" title="Takes the finished and failed jobs off this list (their saved files stay)">Clear finished</button>
                 <span class="field-hint" id="stQSay"></span></div>
               <div id="stQList" class="stq-list"></div>
-              <div class="field-hint">Each job is saved into the Studio outputs folder (Preferences) as it finishes. Leaving Studio or starting a training run pauses the queue after the job rendering now; it never carries on by itself.</div>
+              <div class="field-hint">Each queued render saves its output in Preferences → Studio outputs. Switching Fizgig tabs does not pause the queue. Starting a training run may pause waiting Studio jobs for GPU arbitration; explicit Pause/Resume remains available.</div>
             </div>
           </div>
           <div class="section-card">
@@ -2042,7 +2042,7 @@
         <section id="tab-outputs" class="tab-panel">
           <div class="tab-banner">
             <h1>Runs &amp; outputs</h1>
-            <p>The queue, then every run you've started, newest first: how it went, its previews and
+            <p>Training and dataset-caption queues, durable Studio and Sequence render attempts, then training runs, newest first: how they went, previews and
               checkpoints, Continue to train it on from its last save, and its settings to start again with. Below, every LoRA and fine-tune saved in Fizgig's
               output folders. Download sends a file to
               the device you're using now. Very large fine-tunes come off faster another way: on a pod, through its

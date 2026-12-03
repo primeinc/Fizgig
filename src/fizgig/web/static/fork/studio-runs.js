@@ -5,6 +5,8 @@
   const out=path=>"/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
   const done=j=>j.kind!=="assembly"&&["done","failed","removed"].includes(j.status);
   const video=p=>/\.mp4$/i.test(p||"");
+  const image=p=>/\.(png|jpe?g|webp|avif)$/i.test(p||"");
+  const sound=p=>/\.(wav|mp3|m4a|ogg)$/i.test(p||"");
   const button=(label,action)=>el("button",{class:"btn btn-sm",type:"button",text:label,onclick:action});
   const note=text=>el("span",{class:"field-hint",text:String(text||"")});
   const label=j=>{
@@ -19,6 +21,25 @@
       href:out(p),target:"_blank",rel:"noopener",text:p.split(/[\\/]/).pop(),title:p
     })));
     root.append(links);
+    const pictures=paths.filter(image),songs=paths.filter(sound);
+    if(pictures.length){
+      const preview=el("img",{src:out(pictures[0]),alt:"Saved Studio image output",loading:"lazy"});
+      root.append(preview);
+      if(pictures.length>1){
+        const select=el("select",{class:"w-combo",onchange:()=>{preview.src=out(select.value);}},
+          ...pictures.map(p=>el("option",{value:p,text:p.split(/[\\/]/).pop()})));
+        select.value=pictures[0];root.append(select);
+      }
+    }
+    if(songs.length){
+      const audio=el("audio",{controls:true,preload:"metadata",src:out(songs[0])});
+      root.append(audio);
+      if(songs.length>1){
+        const select=el("select",{class:"w-combo",onchange:()=>{audio.src=out(select.value);audio.load();}},
+          ...songs.map(p=>el("option",{value:p,text:p.split(/[\\/]/).pop()})));
+        select.value=songs[0];root.append(select);
+      }
+    }
     if(clips.length){
       const player=el("video",{controls:true,preload:"metadata",playsinline:true});
       player.src=out(clips[0]);
