@@ -7,7 +7,7 @@
   const GLOBAL="Describe consistent subject, setting, appearance and camera across these ordered images. Distinguish uncertainty; return a continuity prompt.";
   const fresh=()=>({version:1,name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
     anchorInstruction:ANCHOR,motionInstruction:MOTION,globalInstruction:GLOBAL,
-    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,jobs:[]});
+    frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",settingsFamily:"minimax",modelSettings:{},jobs:[]});
   const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
   const join=(...x)=>x.map(v=>String(v||"").trim()).filter(Boolean).join("\n\n");
   const pairs=p=>p.anchors.slice(0,-1).map((a,i)=>{const b=p.anchors[i+1],id=a.id+":"+b.id;return {a,b,id,prompt:p.prompts[id]||""};});
@@ -23,7 +23,7 @@
   function validate(p){
     if(!p||p.version!==1||!Array.isArray(p.anchors)||!Array.isArray(p.refs)||!p.prompts||typeof p.prompts!=="object"||
       Array.isArray(p.prompts)||!Array.isArray(p.jobs))throw Error("Invalid sequence project.");
-    num(p.frames,5,100000,"Frames");const ids=new Set();
+    num(p.frames,2,100000,"Frames");const ids=new Set();
     for(const a of [...p.anchors,...p.refs]){
       if(!a||typeof a.id!=="string"||!/^[a-zA-Z0-9_-]+$/.test(a.id)||ids.has(a.id)||typeof a.path!=="string"||
         !EXT.test(a.path)||typeof a.name!=="string")throw Error("Invalid image record.");ids.add(a.id);
@@ -31,9 +31,10 @@
     p.anchors.forEach((a,i)=>{num(a.frame,0,p.frames-1,"Anchor frame");if(i&&a.frame<=p.anchors[i-1].frame)throw Error("Anchor frames must increase.");});
     for(const k of ["name","global","override","anchorInstruction","motionInstruction","globalInstruction","checkpoint","base","lora"])
       if(typeof p[k]!=="string")throw Error("Invalid "+k);
+    if(typeof p.settingsFamily!=="string"||!p.modelSettings||typeof p.modelSettings!=="object"||Array.isArray(p.modelSettings))throw Error("Invalid model settings.");
     for(const x of Object.values(p.prompts))if(typeof x!=="string")throw Error("Invalid transition prompt.");
     for(const j of p.jobs)if(!j||typeof j.id!=="string"||!Array.isArray(j.paths)||!Array.isArray(j.indices))throw Error("Invalid job.");
-    if(!["pairwise","window","continuation"].includes(p.mode)||typeof p.overrideAuto!=="boolean")throw Error("Invalid strategy or prompt mode.");
+    if(!["pairwise","window","continuation","forward","reference"].includes(p.mode)||typeof p.overrideAuto!=="boolean")throw Error("Invalid strategy or prompt mode.");
     return p;
   }
   function timestamp(s){
@@ -64,48 +65,105 @@
     return pairs(p).map(({a,prompt},i)=>(i?(a.frame/g.fps).toFixed(3):"0")+"s: "+
       join(p.global,prompt).replace(/\s+/g," ")).join("\n");
   }
-  function plan(p,L,only){
-    validate(p);if(!L||!L.clip)throw Error("H3 layout unavailable.");
-    const g=L.clip;num(p.width,256,4096,"Width");num(p.height,256,4096,"Height");if(p.width%32||p.height%32)throw Error("Canvas must be multiples of 32.");
-    num(p.steps,1,40,"Steps");num(p.seed,0,2147483647,"Seed");
-    if(!Number.isFinite(p.turbo)||p.turbo<0||p.turbo>1.5||!Number.isFinite(p.scale)||p.scale<0||p.scale>2)throw Error("Invalid Turbo or LoRA strength.");
-    if(p.anchors.length<2)throw Error("Add at least two anchors.");
-    if(!L.models.includes(p.checkpoint)||!L.bases.includes(p.base))throw Error("Select an H3 checkpoint and base.");
-    if(p.sound&&!L.sound)throw Error("Configure the audio VAE first.");
-    if(ceil(p.frames,g)!==p.frames)throw Error("Clip must be on the native grid.");
-    const refMode=!!L.references[p.checkpoint];
-    if(refMode&&(!p.refs.length||p.refs.length>2))throw Error("Reference checkpoint requires one or two appearance references.");
-    const refs=refMode?p.refs.map((a,i)=>({slot:"ref"+(i+1),path:a.path})):[];
-    function job(label,prompt,aa,indices,n,pieces,requested){
-      if(!prompt.trim())throw Error("Enter a prompt for "+label);
-      const piece=pieces?p.piece:0;if(pieces&&(!Number.isInteger(piece)||piece<56||ceil(piece,g)!==piece||n<=piece))throw Error("Continuation needs a grid-aligned piece of at least 56 frames and a longer window.");
-      const seed=p.seed||1+Math.floor(Math.random()*2147483646);
-      return {label,frames:n,requested,indices,seed,fps:g.fps,guides:aa.map((a,i)=>({name:a.name,path:a.path,frame_index:indices[i]})),load:{family:"minimax",primary:p.lora.trim(),donor:"",fast:true,turbo:p.turbo>0,
-        negative:"",h3_model:p.checkpoint,base:p.base,frankenstein:false,canvas:[p.width,p.height,pieces?piece:n,aa.length+(pieces?12:0),refs.length]},
-        render:{state:{blocks:{},seed,prompt,preview_width:p.width,preview_height:p.height,primary_scale:p.scale,donor_scale:1},
-          extra:{keyframes:aa.map((a,i)=>({path:a.path,frame_index:indices[i]})).concat(refs),ref_mode:refMode,panes:"tweaked",
-            video:{frames:n,width:p.width,height:p.height,steps:p.steps,turbo:p.turbo,sound:!!p.sound,pieces,piece,speed_boost:false,early:false,loop_back:null,upscale:null,negative:""}}}};
+  // Editorial timing is not a model's native frame grid. Both supported
+  // video families use 24 FPS; a different clock must be mapped explicitly.
+  const CLOCK={fps:24};
+  const refMode=(p,L)=>!!(L&&L.references&&L.references[p.checkpoint]);
+  const choices=(p,L)=>{
+    if(!L||!L.clip||L.clip.fps!==CLOCK.fps)return [];
+    const slots=L.frame_slots||[], ref=refMode(p,L), out=[];
+    if(ref)out.push(["reference","Reference-only animation"]);
+    if(!ref&&slots.includes("first")&&slots.includes("last"))out.push(["pairwise","Pairwise reconstruction"]);
+    if(ref&&L.indexed_guides)out.push(["pairwise","Pairwise mixed guides (experimental)"]);
+    if(L.indexed_guides)out.push(["window",ref?"Multi-anchor mixed window (experimental)":"One multi-anchor window"]);
+    if(L.indexed_guides&&L.pieces)out.push(["continuation",ref?"Mixed continuation (experimental)":"Multi-anchor continuation"]);
+    if(!ref&&slots.includes("first"))out.push(["forward","Forward animation (start frame only)"]);
+    return out;
+  };
+  const independent=mode=>["pairwise","forward","reference"].includes(mode);
+  const nativeMin=g=>g.offset===1?g.offset+g.step:g.offset;
+  const nativePair=(want,g)=>Math.max(nativeMin(g),nearest(want,g));
+  const maxSteps=L=>Math.max(40,L.base_steps||0);
+  const cfgFor=(p,L)=>p.turbo>0&&L.speed_available!==false?L.cfg_fast:L.cfg_full;
+  const settingsKeys=["width","height","steps","turbo","seed","mode","piece","base","checkpoint","lora","scale","sound","negative","override","overrideAuto"];
+  function modelSettings(p,L){
+    if(p.settingsFamily!==L.key){
+      p.modelSettings={...p.modelSettings,[p.settingsFamily]:Object.fromEntries(settingsKeys.map(k=>[k,p[k]]))};
+      const defaults={width:Number(L.size[0]),height:Number(L.size[1]),steps:L.speed_available===false?L.base_steps:(L.steps||L.base_steps),
+        turbo:L.speed_available===false?0:(L.speed_strength??0),seed:42,mode:"pairwise",piece:L.pieces||0,base:L.bases[0]||"",
+        checkpoint:L.models[0]||"",lora:"",scale:L.default_strength||1,sound:false,
+        negative:L.negative_default||"",override:"",overrideAuto:false};
+      const stored=p.modelSettings[L.key]||{};
+      Object.assign(p,defaults,Object.fromEntries(settingsKeys.filter(k=>Object.hasOwn(stored,k)&&typeof stored[k]===typeof defaults[k]).map(k=>[k,stored[k]])));
+      p.settingsFamily=L.key;
     }
-    const pp=pairs(p);
-    if(p.mode==="pairwise"||only){
+    if(!L.models.includes(p.checkpoint))p.checkpoint=L.models[0]||"";
+    if(!L.bases.includes(p.base))p.base=L.bases[0]||"";
+    const modes=choices(p,L);
+    if(modes.length&&!modes.some(([k])=>k===p.mode))p.mode=modes[0][0];
+  }
+  function plan(p,L,only){
+    validate(p);if(!L||!choices(p,L).length)throw Error("Select a supported video model using the app model switch.");
+    if(!choices(p,L).some(([mode])=>mode===p.mode))throw Error("This strategy is not supported by the selected model/checkpoint.");
+    const g=L.clip, edge=g.edge_multiple||32;
+    num(p.width,edge,4096,"Width");num(p.height,edge,4096,"Height");
+    if(p.width%edge||p.height%edge)throw Error("Canvas must be multiples of "+edge+".");
+    num(p.steps,1,maxSteps(L),"Steps");num(p.seed,0,2147483647,"Seed");
+    if(!Number.isFinite(p.turbo)||p.turbo<0||p.turbo>1.5||!Number.isFinite(p.scale)||p.scale<0||p.scale>2)throw Error("Invalid speed or LoRA strength.");
+    if(p.anchors.length<2)throw Error("Add at least two anchors.");
+    if((L.models.length&&!L.models.includes(p.checkpoint))||(L.bases.length&&!L.bases.includes(p.base)))throw Error("Select a native checkpoint and base.");
+    const ref=refMode(p,L);
+    if(ref&&(!p.refs.length||p.refs.length>2))throw Error("Reference checkpoint requires one or two appearance references in Fizgig.");
+    const refs=ref?p.refs.map((a,i)=>({slot:"ref"+(i+1),path:a.path})):[];
+    const speed=L.speed_label&&L.speed_available!==false?p.turbo:0;
+    const negative=cfgFor(p,L)>1?String(p.negative||"").trim():"";
+    function job(label,prompt,aa,indices,n,pieces,requested,mode,target){
+      if(!prompt.trim())throw Error("Enter a prompt for "+label);
+      const piece=pieces?p.piece:0;
+      if(pieces&&(!L.pieces||!Number.isInteger(piece)||piece<56||ceil(piece,g)!==piece||n<=piece))throw Error("Continuation needs a grid-aligned piece of at least 56 frames and a longer window.");
+      const seed=p.seed||1+Math.floor(Math.random()*2147483646);
+      const guides=aa.map((a,i)=>({name:a.name,path:a.path,frame_index:indices[i]}));
+      // Ordinary pairwise/forward and reference-only requests use native Studio
+      // slots. Indexed guides are reserved for joint windows or mixed references.
+      const keyframes=mode==="forward"?[{slot:"first",path:aa[0].path}]:
+        mode==="reference"?refs:mode==="pairwise"&&!ref?[{slot:"first",path:aa[0].path},{slot:"last",path:aa[1].path}]:
+        guides.map(({path,frame_index})=>({path,frame_index})).concat(refs);
+      return {label,model:L.name||L.key,mode,frames:n,requested,indices,seed,fps:g.fps,guides,
+        comparison:target?{name:target.name,path:target.path,frame_index:n-1}:null,
+        load:{family:L.key,primary:p.lora.trim(),donor:"",fast:true,turbo:speed>0,
+          negative,h3_model:p.checkpoint,base:p.base,frankenstein:false,
+          canvas:[p.width,p.height,pieces?piece:n,aa.length+(pieces?12:0),refs.length]},
+        render:{state:{blocks:{},seed,prompt,preview_width:p.width,preview_height:p.height,primary_scale:p.scale,donor_scale:1},
+          extra:{keyframes,ref_mode:ref,panes:"tweaked",video:{frames:n,width:p.width,height:p.height,
+            steps:p.steps,turbo:speed,sound:!!p.sound&&!!L.sound,pieces,piece,speed_boost:false,early:false,
+            loop_back:null,upscale:null,negative}}}};
+    }
+    const pp=pairs(p), mode=p.mode;
+    if(independent(mode)||only){
+      if(only&&!independent(mode))throw Error("Select an independent clip strategy to render a single transition.");
       const list=pp.filter(x=>!only||x.id===only);if(!list.length)throw Error("Unknown transition.");
-      return list.map(({a,b,prompt})=>{if(!prompt.trim())throw Error("Enter motion prompt for "+a.name+" → "+b.name);
-        const want=b.frame-a.frame+1,n=nearest(want,g);return job(a.name+" → "+b.name,join(p.global,prompt),[a,b],[0,n-1],n,false,want);});
+      return list.map(({a,b,prompt})=>{
+        if(!prompt.trim())throw Error("Enter motion prompt for "+a.name+" → "+b.name);
+        const want=b.frame-a.frame+1,n=nativePair(want,g);
+        const aa=mode==="reference"?[]:mode==="forward"?[a]:[a,b];
+        const indices=mode==="reference"?[]:mode==="forward"?[0]:[0,n-1];
+        return job(a.name+" → "+b.name,join(p.global,prompt),aa,indices,n,false,want,mode,mode==="pairwise"?null:b);
+      });
     }
     const manual=p.overrideAuto?"":p.override.trim();
     if(!manual&&pp.some(x=>!x.prompt.trim()))throw Error("Enter every transition prompt or a window override.");
-    const prompt=manual||compiledPrompt(p,g);
-    return [job(p.mode==="continuation"?"Multi-anchor continuation":"Multi-anchor window",prompt,p.anchors,p.anchors.map(a=>a.frame),p.frames,p.mode==="continuation",p.frames)];
+    const prompt=manual||compiledPrompt(p,g), n=Math.max(nativeMin(g),ceil(p.frames,g));
+    return [job(mode==="continuation"?"Multi-anchor continuation":"Multi-anchor window",prompt,p.anchors,p.anchors.map(a=>a.frame),n,mode==="continuation",p.frames,mode)];
   }
-  let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="",pollEpoch=0;
-  const g=()=>L&&L.clip||{offset:5,step:17,fps:24,max:124};
+  let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="",selectedGap="",pollEpoch=0,layoutEpoch=0;
+  const g=()=>CLOCK;
   const say=(text,bad=false)=>{const n=$("seqStatus");n.textContent=text;n.classList.toggle("bad",bad);};
   function syncOverride(){
     if(p.overrideAuto){
       p.override=compiledPrompt(p,g());
       if($("seqOverride").value!==p.override)$("seqOverride").value=p.override;
     }
-    $("seqOverrideNote").textContent=p.mode==="pairwise"?"Pairwise ignores the window override.":
+    $("seqOverrideNote").textContent=independent(p.mode)?"Independent clips use their own transition prompts, not the window override.":
       p.overrideAuto?"Linked to the current strategy, timing and transition prompts. Edit to make it manual.":
       p.override.trim()?"Manual override; used as written for window and continuation.":"Blank means compile from the current transition prompts.";
   }
@@ -115,14 +173,16 @@
   const field=(text,node)=>el("label",{class:"seq-field"},el("span",{text}),node);
   function inp(v,set,type="text",attrs={}){const n=el("input",{type,...attrs});n.value=v??"";n.addEventListener("change",()=>set(type==="number"?(n.value===""?NaN:Number(n.value)):n.value));return n;}
   function area(v,set,rows=3){const n=el("textarea",{rows});n.value=v||"";n.addEventListener("input",()=>set(n.value));return n;}
-  function select(k,values,redraw=false){const n=el("select",{},values.map(x=>el("option",{value:x,text:x})));n.value=p[k];n.addEventListener("change",()=>{put(p,k,n.value);if(redraw)draw();});return n;}
+  function select(k,values,redraw=false){const n=el("select",{},values.map(x=>el("option",{value:x,text:x})));n.value=p[k];n.addEventListener("change",()=>{const oldRef=refMode(p,L);p[k]=n.value;if(redraw&&L){if(k==="checkpoint"&&oldRef!==refMode(p,L))p.mode=refMode(p,L)?"reference":"pairwise";modelSettings(p,L);}save();if(redraw)draw();});return n;}
   const setting=(label,k,type="text",attrs={})=>field(label,inp(p[k],v=>put(p,k,v),type,attrs));
   const thumb=a=>"/api/thumb?path="+encodeURIComponent(a.path)+"&t="+encodeURIComponent(TOKEN);
   function lock(on,kind){busy=on;$("seqEditor").disabled=on;$("seqCancel").hidden=!on||kind!=="caption";}
   function timing(){const s=suggest(p);$("seqUseTimes").disabled=!s||busy;$("seqTimeNote").textContent=s?"Every keystone has ordered, plausible timestamps and claimed evidence. Review before applying.":"Manual timing. Timestamp suggestions require complete, ordered dates and times with visible evidence for every keystone.";}
   function draw(){
     for(const [id,k] of [["seqName","name"],["seqFrames","frames"],["seqMode","mode"],["seqGlobal","global"],["seqOverride","override"],["seqAnchorInstruction","anchorInstruction"],["seqMotionInstruction","motionInstruction"],["seqGlobalInstruction","globalInstruction"]])$(id).value=p[k];
-    syncOverride();$("seqCompose").disabled=p.mode==="pairwise";$("seqOverride").disabled=p.mode==="pairwise";
+    const modes=choices(p,L); $("seqMode").replaceChildren(...modes.map(([value,text])=>el("option",{value,text}))); $("seqMode").value=p.mode;
+    syncOverride();$("seqCompose").disabled=!modes.length||independent(p.mode);$("seqOverride").disabled=!modes.length||independent(p.mode);
+    $("seqMode").disabled=!modes.length;$("seqRender").disabled=!modes.length;
     const bar=$("seqTimeline");bar.replaceChildren();
     for(const [i,a] of p.anchors.entries()){
       const n=el("button",{type:"button",class:"seq-marker"+(a.id===selected?" selected":""),text:String(i+1),title:a.name+" at frame "+a.frame,"aria-label":"Anchor "+(i+1)+" frame "+a.frame});
@@ -134,7 +194,11 @@
       });bar.append(n);
     }
     $("seqReadout").textContent=p.frames+" frames · "+((p.frames-1)/g().fps).toFixed(3)+" s to last frame at "+g().fps+" FPS";
-    $("seqRangeNote").textContent=p.mode==="window"&&p.frames>g().max?"Beyond the model\u0027s native "+g().max+"-frame range; the native engine permits longer clips, but memory and quality are unverified.":"";
+    const grid=L&&L.clip, native=grid?Math.max(nativeMin(grid),ceil(p.frames,grid)):null;
+    $("seqRangeNote").textContent=!grid?"No compatible video renderer for the selected app model. Your project is unchanged.":
+      (independent(p.mode)?"Each transition snaps independently to the native "+grid.step+"n + "+grid.offset+" frame grid.":
+      "Requested "+p.frames+" frames · native window "+native+" frames"+(native>p.frames?" (extra tail frames are unconstrained).":".")+
+      (native>grid.max?" Above this adapter’s declared "+grid.max+"-frame range; memory and quality unverified.":""));
     function card(a,i,ref){
       const c=el("article",{class:"seq-card",draggable:String(!ref&&!busy)}),actions=el("div",{class:"seq-actions"});
       if(!ref){
@@ -146,26 +210,71 @@
       actions.append(btn("Caption",()=>caption([{kind:ref?"ref":"anchor",a}])),btn("Remove",()=>{const arr=ref?p.refs:p.anchors;arr.splice(arr.indexOf(a),1);save();draw();}));
       c.append(el("img",{src:thumb(a),alt:a.name,loading:"lazy",draggable:"false"}),el("strong",{text:(ref?"Reference ":"Keystone ")+(i+1)+": "+a.name}),actions);
       if(!ref){const change=v=>{if(Number.isFinite(v)){move(p,a.id,v);save();}draw();};
-        c.append(field("Frame",inp(a.frame,change,"number",{min:0,max:p.frames-1})),field("Playback seconds",inp((a.frame/g().fps).toFixed(3),v=>change(v*g().fps),"number",{step:.001,min:0})));
+        c.append(field("Frame",inp(a.frame,change,"number",{min:0,max:p.frames-1})),el("span",{class:"seq-note",text:(a.frame/g().fps).toFixed(3)+" s playback"}));
       }
-      c.append(field("Caption",area(a.caption,v=>put(a,"caption",v))));
-      if(!ref)c.append(field("Capture time",inp(a.time,v=>{put(a,"time",v);timing();})),field("Visible timestamp evidence",inp(a.evidence,v=>{put(a,"evidence",v);timing();})));
-      if(a.raw)c.append(el("details",{},el("summary",{text:"Raw caption response"}),el("pre",{text:a.raw})));
+      const details=el("details",{},el("summary",{text:a.caption?"Observed caption & metadata":"Add caption & metadata"}),field("Caption",area(a.caption,v=>put(a,"caption",v))));
+      if(!ref)details.append(field("Capture time",inp(a.time,v=>{put(a,"time",v);timing();})),field("Visible timestamp evidence",inp(a.evidence,v=>{put(a,"evidence",v);timing();})));
+      if(a.raw)details.append(el("details",{},el("summary",{text:"Raw caption response"}),el("pre",{text:a.raw})));
+      c.append(details);
       return c;
     }
     $("seqAnchors").replaceChildren(...p.anchors.map((a,i)=>card(a,i,false)));$("seqRefs").replaceChildren(...p.refs.map((a,i)=>card(a,i,true)));
-    $("seqGaps").replaceChildren(...pairs(p).map(({a,b,id,prompt})=>el("article",{class:"seq-card"},el("strong",{text:a.name+" → "+b.name}),
-      el("span",{class:"seq-note",text:"Gap "+(b.frame-a.frame)+" frames; pairwise native clip "+nearest(b.frame-a.frame+1,g())+" frames."}),
-      area(prompt,v=>{p.prompts[id]=v;save();},4),el("div",{class:"seq-actions"},btn("Infer motion",()=>caption([{kind:"transition",a,b,id}])),btn("Render pair",()=>submit(id))))));
+    const gaps=pairs(p);
+    if(!gaps.some(x=>x.id===selectedGap))selectedGap=gaps[0]?.id||"";
+    const track=$("seqTransitionTrack");track.replaceChildren();
+    for(const [i,t] of gaps.entries()){
+      const button=el("button",{type:"button",class:"seq-transition"+(selectedGap===t.id?" selected":""),title:t.a.name+" → "+t.b.name,
+        "aria-label":"Transition "+(i+1)+" to "+(i+2),"aria-pressed":String(selectedGap===t.id),text:(i+1)+" → "+(i+2)+(t.prompt?" ✓":"")});
+      button.style.left=(100*t.a.frame/(p.frames-1))+"%";
+      button.style.width=(100*(t.b.frame-t.a.frame)/(p.frames-1))+"%";
+      button.addEventListener("click",()=>{selectedGap=t.id;draw();});
+      track.append(button);
+    }
+    const t=gaps.find(x=>x.id===selectedGap), i=gaps.indexOf(t);
+    if(!t)$("seqGaps").replaceChildren(el("p",{class:"seq-note",text:"Add two keystones to describe the motion between them."}));
+    else{
+      const {a,b,id,prompt}=t, count=b.frame-a.frame+1, native=grid?nativePair(count,grid):null;
+      const labels=el("div",{class:"seq-actions"},
+        btn("←",()=>{selectedGap=gaps[i-1].id;draw();},i===0),
+        el("strong",{text:"Transition "+(i+1)+" → "+(i+2)+": "+a.name+" → "+b.name}),
+        btn("→",()=>{selectedGap=gaps[i+1].id;draw();},i===gaps.length-1));
+      $("seqGaps").replaceChildren(el("article",{class:"seq-card seq-motion"},labels,
+        el("span",{class:"seq-note",text:((b.frame-a.frame)/CLOCK.fps).toFixed(3)+" s between keystones · "+count+" requested inclusive frames"+(native!==null&&independent(p.mode)?" · "+native+" native frames":"")}),
+        field("Inferred motion prompt",area(prompt,v=>{p.prompts[id]=v;save();},4)),
+        el("div",{class:"seq-actions"},btn("Infer motion",()=>caption([{kind:"transition",a,b,id}])),
+          btn("Queue this transition",()=>submit(id),!modes.length||!independent(p.mode)))));
+    }
     timing();$("seqRecover").disabled=!p.pending||busy;
-    if(L){
-      const sound=el("input",{type:"checkbox",disabled:!L.sound});sound.checked=!!p.sound;sound.addEventListener("change",()=>put(p,"sound",sound.checked));
-      $("seqSettings").replaceChildren(field("Checkpoint",select("checkpoint",L.models,true)),field("Base",select("base",L.bases)),
-        setting("Width","width","number",{min:256,step:32}),setting("Height","height","number",{min:256,step:32}),setting("Steps","steps","number",{min:1,max:40}),
-        setting("Turbo","turbo","number",{min:0,max:1.5,step:.05}),setting("Seed (0=random)","seed","number",{min:0}),setting("Optional LoRA path on server","lora"),
-        setting("LoRA strength","scale","number",{min:0,max:2,step:.05}),setting("Continuation piece frames","piece","number",{min:56,step:g().step}),field("Sound",sound));
-      $("seqModeHelp").textContent=p.mode==="pairwise"?"Independent native clips, separate prompts; not assembled or retimed.":p.mode==="window"?"One shared text embedding. Timed descriptions are textual, not frame-scoped attention.":"Timed prompts selected per continuation piece, not exact frame spans. Short transitions may be skipped; the result reports the actual piece schedule.";
-      $("seqRefHelp").textContent=L.references[p.checkpoint]?"Experimental mixed ref2va/temporal guides; GPU validation needed.":"References inform VLM prompts, not H3 guides, with the first/last checkpoint.";
+    $("seqModelNote").textContent=L?L.name+" · native Studio renderer":"Select a video model to render. Captions and timeline editing remain available.";
+    if(L&&modes.length){
+      const sound=el("input",{type:"checkbox"});sound.checked=!!p.sound;sound.addEventListener("change",()=>put(p,"sound",sound.checked));
+      const speed=el("input",{type:"range",min:0,max:1.5,step:.05,value:p.turbo});
+      speed.value=p.turbo;speed.disabled=L.speed_available===false;
+      speed.addEventListener("change",()=>{put(p,"turbo",Number(speed.value));draw();});
+      const dimensions=k=>{const edge=L.clip.edge_multiple||32, values=[...new Set([...L.dims.filter(v=>Number(v)%edge===0),String(p[k])])], n=el("select",{},values.map(v=>el("option",{value:v,text:v+" px"})));
+        n.value=String(p[k]);n.addEventListener("change",()=>put(p,k,Number(n.value)));return n;};
+      const lora=el("span",{class:"seq-actions"},el("span",{class:"seq-note",text:p.lora||"Base model (no LoRA)"}),
+        btn("Choose…",()=>pick(p.lora||loraStart(),false,path=>{put(p,"lora",path);draw();})),
+        btn("Clear",()=>{put(p,"lora","");draw();},!p.lora));
+      $("seqSettings").replaceChildren(
+        ...(L.models.length?[field("Checkpoint",select("checkpoint",L.models,true))]:[]),
+        ...(L.bases.length?[field("Base",select("base",L.bases))]:[]),
+        field("Width",dimensions("width")),field("Height",dimensions("height")),
+        setting("Steps","steps","number",{min:1,max:maxSteps(L)}),
+        ...(L.speed_label?[field(L.speed_label+" LoRA · "+(L.speed_available===false?"not configured":Number(p.turbo).toFixed(2)),speed)]:[]),
+        setting("Seed (0 = random)","seed","number",{min:0}),field("Primary LoRA",lora),
+        setting("LoRA strength","scale","number",{min:0,max:2,step:.05}),
+        ...(p.mode==="continuation"?[setting("Continuation piece frames","piece","number",{min:56,step:L.clip.step})]:[]),
+        ...(L.sound?[field("Sound",sound)]:[]),
+        ...(cfgFor(p,L)>1?[field("Negative prompt",area(p.negative,v=>put(p,"negative",v),2))]:[]),
+        el("p",{class:"seq-note",text:"Native sampling regime: CFG "+(cfgFor(p,L)??"model default")+
+          (L.speed_available===false?" · speed adapter not configured; use base-model steps ("+L.base_steps+").":"")}));
+      const descriptions={pairwise:"Independent endpoint-conditioned clips, not assembled or retimed.",forward:"Each transition starts at its first photo. The next photo is analysis/comparison only, not an endpoint constraint.",reference:"Reference images and motion text only; neither timed keystone is a frame constraint.",window:"One shared text embedding. Timed descriptions are textual, not frame-scoped attention.",continuation:"Timed prompts selected per native piece midpoint; short transitions may be skipped."};
+      $("seqModeHelp").textContent=descriptions[p.mode]+(refMode(p,L)&&p.mode!=="reference"?" Mixed reference/temporal conditioning is experimental; GPU validation required.":"");
+      $("seqRefHelp").textContent=refMode(p,L)?"Reference checkpoint: one or two untimed appearance images enter native conditioning.":"Appearance references are analysis-only for this model/checkpoint; they are not submitted to inference.";
+    }else{
+      $("seqSettings").replaceChildren();$("seqModeHelp").textContent="Choose a supported video model to see its native controls.";
+      $("seqRefHelp").textContent="Untimed appearance references remain available for analysis.";
     }
     drawJobs();
   }
@@ -175,7 +284,7 @@
       const r=await uploadResumable({single:1,name:uid()+"-"+tidyName(f.name)},f,sent=>say("Uploading "+f.name+" "+Math.round(sent/Math.max(1,f.size)*100)+"%"));
       if(!r.ok||!r.data.path)throw Error(r.data.error||"No upload path.");
       const a={id:uid(),name:f.name,path:r.data.path,caption:"",time:"",evidence:""};
-      if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,ceil(a.frame+1,g()));p.anchors.push(a);}
+      if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,a.frame+1);p.anchors.push(a);}
       count++;save();draw();
     }catch(e){failures.push(f.name+": "+e.message);}}say(count+" uploaded. "+failures.join("; "),!!failures.length);}
     finally{lock(false);draw();}
@@ -220,9 +329,9 @@
     return tasks.concat(pairs(p).map(t=>({kind:"transition",...t})));
   }
   async function submit(only){
-    if(busy)return;lock(true,"render");try{const jobs=plan(p,L,only),q=await api("/api/studio/queue");
+    if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family)throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue");
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
-      for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:"MiniMax H3",lora:p.lora.split(/[\\/]/).pop()});
+      for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop()});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
         p.jobs.push({id:r.id,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
       }say(jobs.length+" real Studio job(s) queued.");
@@ -238,10 +347,13 @@
     const request=j.request||{}, fps=Number.isFinite(request.fps)&&request.fps>0?request.fps:g().fps;
     const raw=request.guides||request.render?.extra?.keyframes||[];
     const guides=Array.isArray(raw)?raw.filter(a=>a&&Number.isSafeInteger(a.frame_index)&&a.frame_index>=0&&a.frame_index<j.frames&&typeof a.path==="string"):[];
-    if(!guides.length)return null;
-    return el("div",{class:"seq-guide-strip"},el("span",{class:"seq-note",text:"Inspect source keystones at their intended output frames"}),el("div",{class:"seq-actions"},
+    const comparison=request.comparison;
+    if(!guides.length&&!comparison)return null;
+    return el("div",{class:"seq-guide-strip"},el("span",{class:"seq-note",text:"Inspect conditioned guides and unconditioned comparison targets"}),el("div",{class:"seq-actions"},
       ...guides.map((a,i)=>el("button",{type:"button",class:"btn btn-sm seq-guide",title:a.name||a.path,"aria-label":"Inspect guide "+(i+1)+" at frame "+a.frame_index,
-        onclick:()=>inspectGuide(video,a.frame_index,fps)},el("img",{src:thumb(a),alt:a.name||"Source keystone "+(i+1),loading:"lazy"}),el("span",{text:"Frame "+a.frame_index+" · "+(a.frame_index/fps).toFixed(3)+" s"})))));
+        onclick:()=>inspectGuide(video,a.frame_index,fps)},el("img",{src:thumb(a),alt:a.name||"Source keystone "+(i+1),loading:"lazy"}),el("span",{text:"Guide · frame "+a.frame_index+" · "+(a.frame_index/fps).toFixed(3)+" s"}))),
+      ...(comparison?[el("button",{type:"button",class:"btn btn-sm seq-guide",title:comparison.name,"aria-label":"Inspect unconditioned comparison target",
+        onclick:()=>inspectGuide(video,comparison.frame_index,fps)},el("img",{src:thumb(comparison),alt:comparison.name,loading:"lazy"}),el("span",{text:"Comparison only · not conditioned"}))]:[])));
   }
   function drawJobs(){
     const box=$("seqJobs"),stamp=JSON.stringify(p.jobs);if(box.dataset.stamp===stamp)return;
@@ -252,7 +364,7 @@
       const sig=JSON.stringify(j),previous=old.get(j.id);old.delete(j.id);
       let c=previous;
       if(!previous||previous.dataset.stamp!==sig){
-      c=el("article",{class:"seq-card"},el("strong",{text:j.label+" · "+j.status}),
+      c=el("article",{class:"seq-card"},el("strong",{text:j.label+" · "+(j.request?.model||"H3")+" · "+j.status}),
         el("span",{class:"seq-note",text:j.frames+" native frames; requested "+j.requested+"; seed "+j.seed+"; guides "+j.indices.join(", ")}));
       if(j.metrics){
         const m=j.metrics, values=[];
@@ -291,10 +403,18 @@
   }
   async function open(){
     if(!wired)wire();
-    try{L=(await api("/api/studio/layout?family=minimax")).video;if(!L||!L.clip)throw Error("H3 layout unavailable.");
-      if(!L.models.includes(p.checkpoint))p.checkpoint=L.models[0];if(!L.bases.includes(p.base))p.base=L.bases[0];if(!L.sound)p.sound=false;
-      p.frames=ceil(p.frames,g());save();draw();poll();if(p.pending)recover();
-    }catch(e){say(e.message,true);}
+    const epoch=++layoutEpoch, family=S.family;
+    L=null;draw();
+    try{
+      const layout=await api("/api/studio/layout?family="+encodeURIComponent(family));
+      if(epoch!==layoutEpoch||family!==S.family)return;
+      if(layout.kind==="video"&&layout.video?.clip){
+        L={...layout.video,key:layout.key,name:layout.name,cfg_fast:layout.cfg_fast,cfg_full:layout.cfg_full,
+          negative_default:layout.negative_default,default_strength:layout.default_strength};
+        modelSettings(p,L);
+      }
+      save();draw();poll();if(p.pending)recover();
+    }catch(e){if(epoch===layoutEpoch)say(e.message,true);}
   }
   function wire(){
     if(wired||!$("seqEditor"))return;wired=true;
@@ -303,8 +423,10 @@
     for(const [id,k] of [["seqName","name"],["seqGlobal","global"],["seqAnchorInstruction","anchorInstruction"],["seqMotionInstruction","motionInstruction"],["seqGlobalInstruction","globalInstruction"]])
       on(id,"input",()=>put(p,k,$(id).value));
     on("seqOverride","input",()=>{p.overrideAuto=false;put(p,"override",$("seqOverride").value);});
-    on("seqFrames","change",()=>{const n=Number($("seqFrames").value);if(!Number.isSafeInteger(n)||n<5||n>100000||p.anchors.some(a=>a.frame>=ceil(n,g()))){say("Enter a valid clip length containing every anchor.",true);draw();return;}p.frames=ceil(n,g());save();draw();});
+    on("seqFrames","change",()=>{const n=Number($("seqFrames").value);if(!Number.isSafeInteger(n)||n<2||n>100000||p.anchors.some(a=>a.frame>=n)){say("Enter a project length containing every anchor.",true);draw();return;}p.frames=n;save();draw();});
     on("seqMode","change",()=>{put(p,"mode",$("seqMode").value);draw();});
+    on("seqShorter","click",()=>{if(p.frames>2&&!p.anchors.some(a=>a.frame>=p.frames-1)){p.frames--;save();draw();}});
+    on("seqLonger","click",()=>{if(p.frames<100000){p.frames++;save();draw();}});
     for(const [id,drop,ref] of [["seqAddAnchors","seqAnchorDrop",false],["seqAddRefs","seqRefDrop",true]]){
       on(id,"change",e=>{const f=[...e.target.files];e.target.value="";upload(f,ref);});on(drop,"dragover",e=>{if(e.dataTransfer.types.includes("Files"))e.preventDefault();});
       on(drop,"drop",e=>{if(e.dataTransfer.files.length){e.preventDefault();upload([...e.dataTransfer.files],ref);}});
@@ -322,5 +444,5 @@
     on("seqImport","change",async e=>{const f=e.target.files[0];e.target.value="";if(f)try{const x=validate({...fresh(),...JSON.parse(await f.text())});if(confirm("Replace project? Server images and jobs remain.")){p=x;save();open();}}catch(err){say(err.message,true);}});
     on("seqNew","click",()=>{if(confirm("Clear project? Export first if desired. Server files and jobs remain.")){p=fresh();save();open();}});draw();
   }
-  window.FizgigSequenceStudio=Object.freeze({wire,open,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan})});
+  window.FizgigSequenceStudio=Object.freeze({wire,open,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
 })();
