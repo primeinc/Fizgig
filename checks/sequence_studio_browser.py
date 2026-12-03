@@ -353,6 +353,12 @@ def run(root):
                 expect(page.locator("#seqEditor")).to_be_enabled()
                 before = project()
                 assert (before["width"], before["height"]) == (768, 640)
+                # The explicit Match control may override a manual size, but
+                # uploading itself must never override the user's dimensions.
+                page.locator("#seqSettings button").filter(has_text="Match first keystone aspect").click()
+                expect(page.locator("#seqSettings label").filter(has_text="Width").locator("select")).to_have_value("640")
+                expect(page.locator("#seqSettings label").filter(has_text="Height").locator("select")).to_have_value("768")
+                assert project()["canvasManual"] is True
                 assert [a["name"] for a in before["anchors"]] == [photo.name for photo in many]
                 assert [a["frame"] for a in before["anchors"]] == list(range(0, 20 * 21, 21))
                 expect(page.locator("#seqUseTimes")).to_be_disabled()
@@ -461,6 +467,19 @@ def run(root):
                 outputs_tab.evaluate("(e) => { e.closest('details').open=true; }")
                 outputs_tab.click()
                 expect(page.locator("#studioRunsList")).to_contain_text("Assembled pairwise", timeout=15000)
+                # A brand-new project with no user canvas selection should
+                # automatically match its first landscape keystone.
+                tab.evaluate("(e) => { e.closest('details').open=true; }")
+                tab.click()
+                page.locator("#seqNew").click()
+                landscape = source / "landscape.png"
+                Image.new("RGB", (96, 80), (24, 70, 120)).save(landscape)
+                originals[landscape] = landscape.read_bytes()
+                page.locator("#seqAddAnchors").set_input_files(str(landscape))
+                expect(page.locator("#seqAnchors .seq-card")).to_have_count(1)
+                expect(page.locator("#seqSettings label").filter(has_text="Width").locator("select")).to_have_value("768")
+                expect(page.locator("#seqSettings label").filter(has_text="Height").locator("select")).to_have_value("640")
+                assert project()["canvasManual"] is False
                 assert not errors, errors
                 browser.close()
         finally:
