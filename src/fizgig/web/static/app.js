@@ -12688,8 +12688,28 @@ function nameFromFolder(name) {
 // a file in 8 MB pieces: asks what is already there first (an earlier, dropped upload resumes; a file already there
 // is skipped), retries a piece after a drop, and reports the bytes sent. Returns {ok, data, skipped}
 const PIECE = 8 * 2 ** 20;
+// Resume identity persists per tab, while separate File objects in flight have distinct staging names.
+const intoUploadIds = new WeakMap(), activeIntoUploadIds = new Set();
+function intoUploadId(params, file) {
+  const existing = intoUploadIds.get(file);
+  if (existing) return existing;
+  const key = "fizgig-training-upload:" + JSON.stringify(
+    [params.into, params.name, file.size, file.lastModified || 0]);
+  let id = "";
+  try { id = sessionStorage.getItem(key) || ""; } catch (_) { /* private browsing */ }
+  if (!id || activeIntoUploadIds.has(id)) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    id = Array.from(bytes, (v) => v.toString(16).padStart(2, "0")).join("");
+  }
+  activeIntoUploadIds.add(id);
+  intoUploadIds.set(file, id);
+  try { sessionStorage.setItem(key, id); } catch (_) { /* storage denied */ }
+  return id;
+}
 async function uploadResumable(params, file, onProgress) {
   params = {...params, mtime: (file.lastModified || 0) / 1000};       // same name, size AND time = already there
+  if (params.into) params.upload_id = intoUploadId(params, file);
   const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
   let st;
   try { st = await api(`/api/upload/status?${q({...params, size: file.size})}`); }
