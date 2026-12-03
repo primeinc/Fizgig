@@ -13068,8 +13068,6 @@ function showTab(name) {
   const pane = document.querySelector(".notebook-pane"), was = document.querySelector(".tab-panel.active");
   S.tabScroll = S.tabScroll || {};
   if (was && was.id !== "tab-" + name) S.tabScroll[was.id] = [pane ? pane.scrollTop : 0, window.scrollY];
-  if (was && was.id === "tab-studio" && name !== "studio" && S.stq && S.stq.left && !S.stq.paused)
-    api("/api/studio/queue/pause", {reason: "You left Studio."}).catch(() => {});   // the job rendering now finishes
   const tb = document.querySelector(`.tab-item[data-tab="${name}"] span`);
   if (tb) $("tabsToggleName").textContent = tb.textContent;
   tabsMenu(false);

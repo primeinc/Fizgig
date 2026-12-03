@@ -13,6 +13,14 @@ def test_sequence_studio_real_controller():
     assert "Sequence Studio behavioral assertions passed:" in r.stdout
 
 
+def test_studio_tab_navigation_does_not_pause_a_background_queue():
+    app = (ROOT / "src/fizgig/web/static/app.js").read_text(encoding="utf-8")
+    # Pauses are explicit controls or GPU arbitration, not a tab-change side effect.
+    show_tab = app.split("function showTab(name) {", 1)[1].split("function ", 1)[0]
+    assert 'api("/api/studio/queue/pause"' not in show_tab
+    assert "You left Studio." not in show_tab
+
+
 def test_sequence_studio_loaded_and_bound():
     static = ROOT / "src/fizgig/web/static"
     html = (static / "index.html").read_text(encoding="utf-8")

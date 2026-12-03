@@ -1399,9 +1399,9 @@
               <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
             </div></div>
           </fieldset>
-          <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div></div>
+          <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div><progress id="seqTaskProgress" aria-label="Upload or caption batch progress" max="1" value="0" hidden></progress></div>
           <div class="section-card"><div class="card-title">Experiment results</div><div class="card-content">
-            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><span id="seqQueueStatus" class="seq-note"></span></div>
+            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><span id="seqQueueStatus" class="seq-note"></span></div><div class="seq-progress"><span class="seq-note" id="seqRenderStage" role="status"></span><progress id="seqRenderProgress" aria-label="Studio worker render progress" max="1" value="0" hidden></progress></div>
             <details><summary>Live shared Studio diagnostics (including worker log and VRAM when reported)</summary><pre id="seqDiagnostic"></pre></details>
             <p class="seq-note">Results retain the prompt, guides, seed and settings. The spike does not yet enforce pixel-exact frames, retime, or assemble separate clips.</p><div id="seqJobs"></div>
           </div></div>

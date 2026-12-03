@@ -14,6 +14,7 @@ async function run(source) {
       insertBefore(n,before){const i=this.children.indexOf(n);if(i>=0)this.children.splice(i,1);const at=before===null?this.children.length:this.children.indexOf(before);if(at<0)throw Error("Missing insert target");this.children.splice(at,0,n);},
       removeChild(n){const i=this.children.indexOf(n);if(i<0)throw Error("Missing removal target");this.children.splice(i,1);},
       addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
+      removeAttribute(k){delete this.attrs[k];this.indeterminate=true;},
       removeEventListener(k,fn){this.handlers[k]=(this.handlers[k]||[]).filter(f=>f!==fn);},
       setPointerCapture(){},getBoundingClientRect(){return {left:0,width:123};},
       readyState:1,duration:22/24,currentTime:0,paused:false,pause(){this.paused=true;},
@@ -78,6 +79,12 @@ async function run(source) {
   await $("seqAddRefs").fire("change",{target:{files:[{name:"reference.png",size:100}],value:"x"}});await idle();
   eq(project().refs.length,1,"Reference separate");check(!("frame" in project().refs[0]),"No reference time position");
   eq(uploads.length,5,"Every dropped image uploaded");
+  // Caption panels must retain individual disclosure state when another card updates.
+  const captionDetails=n=>n.children.find(c=>c.tag==="details");
+  const firstCaption=captionDetails($("seqAnchors").children[0]);
+  firstCaption.open=true;await firstCaption.fire("toggle");
+  check(project().anchors[0].captionOpen===true,"Caption open state persisted per keyframe");
+  check(!captionDetails($("seqAnchors").children[1]).open,"Other captions stay closed");
   // Drag the second marker off the latent token boundary.
   const marker=$("seqTimeline").children[1];
   await marker.fire("pointerdown",{button:0,pointerId:1,preventDefault(){}});
@@ -85,7 +92,11 @@ async function run(source) {
   eq(project().anchors[1].frame,22,"Real timeline pointer drag changes anchor");
   // Caption all, then test network interruption and recovery with the same request ID.
   await $("seqCaptionAll").click();await idle();
-  let p=project();eq(p.anchors.length,4,"Four captioned anchors");check(p.anchors.every(a=>a.caption&&a.time&&a.evidence),"Capture fields populated");
+  let p=project();eq(p.anchors.length,4,"Four captioned anchors");
+  check(captionDetails($("seqAnchors").children[0]).open&&!captionDetails($("seqAnchors").children[1]).open,
+    "Caption batch completion preserves each card's open or closed state");
+  check($("seqTaskProgress").value===$("seqTaskProgress").max&&$("seqTaskProgress").max===9,
+    "Caption progress completes at the measured nine tasks");check(p.anchors.every(a=>a.caption&&a.time&&a.evidence),"Capture fields populated");
   eq(p.refs[0].caption,"Reference appearance","Reference caption");check(!p.refs[0].time,"Reference is not timed");
   const trans=calls.filter(x=>x.path==="/api/captions/sequence"&&x.body.instruction.includes("First two images"));
   eq(trans.length,3,"Three independent VLM transition calls");
@@ -134,13 +145,17 @@ async function run(source) {
   const invalid={...p,anchors:p.anchors.map((a,i)=>i===1?{...a,time:""}:a)};check(C.suggest(invalid)===null,"Missing keystone timestamp disables suggestion");
   C.reorder(p,0,1);eq(p.anchors[0].name,"anchor1.png","Reorder preserves timeline slots");
   eq(p.anchors[0].frame,0,"Reordered anchor occupies prior slot");
-  queued[0].status="done";queued[0].paths=["/out/clip.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  queued[0].status="done";queued[0].paths=["/out/base.mp4","/out/tweaked.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
   eq(project().jobs[0].status,"done","Queue status reconciled");
   function walk(n){return [n,...n.children.filter(c=>c&&typeof c==="object"&&c.children).flatMap(walk)];}
-  check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("clip.mp4")),"Saved clip preview uses native output endpoint");
+  check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("base.mp4")),"Saved clip preview uses native output endpoint");
   eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
   check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
-  const video=walk($("seqJobs")).find(n=>n.tag==="video");
+  const outputNodes=walk($("seqJobs"));
+  eq(outputNodes.filter(n=>n.tag==="video").length,2,"Both distinct render variants are preserved");
+  eq(outputNodes.filter(n=>n.attrs.class==="seq-guide-strip").length,1,
+    "Conditioning guide strip appears once despite two MP4 outputs");
+  const video=outputNodes.find(n=>n.tag==="video");
   const inspect=walk($("seqJobs")).find(n=>n.attrs["aria-label"]==="Inspect guide 2 at frame 21");
   check(!!inspect,"Source guide inspection is rendered for completed result");
   await inspect.click();check(video.paused&&Math.abs(video.currentTime-21.5/24)<1e-8,"Guide control pauses and seeks inside the intended frame");

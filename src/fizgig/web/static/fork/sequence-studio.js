@@ -162,6 +162,13 @@
   let p=fresh(),L=null,wired=false,busy=false,cancelled=false,captionID="",timer,selected="",selectedGap="",pollEpoch=0,layoutEpoch=0;
   const g=()=>CLOCK;
   const say=(text,bad=false)=>{const n=$("seqStatus");n.textContent=text;n.classList.toggle("bad",bad);};
+  // A determinate bar shows only measured work. Unknown worker duration stays indeterminate.
+  function meter(id,done,total,active){
+    const n=$(id);n.hidden=!active;if(!active)return;
+    if(Number.isFinite(done)&&Number.isFinite(total)&&total>0){
+      n.max=total;n.value=Math.max(0,Math.min(total,done));
+    }else n.removeAttribute("value");
+  }
   function syncOverride(){
     if(p.overrideAuto){
       p.override=compiledPrompt(p,g());
@@ -217,6 +224,9 @@
         c.append(field("Frame",inp(a.frame,change,"number",{min:0,max:p.frames-1})),el("span",{class:"seq-note",text:(a.frame/g().fps).toFixed(3)+" s playback"}));
       }
       const details=el("details",{},el("summary",{text:a.caption?"Observed caption & metadata":"Add caption & metadata"}),field("Caption",area(a.caption,v=>put(a,"caption",v))));
+      // Preserve each keyframe caption disclosure through redraw and reload.
+      details.open=!!a.captionOpen;
+      details.addEventListener("toggle",()=>{if(a.captionOpen!==details.open){a.captionOpen=details.open;save();}});
       if(!ref)details.append(field("Capture time",inp(a.time,v=>{put(a,"time",v);timing();})),field("Visible timestamp evidence",inp(a.evidence,v=>{put(a,"evidence",v);timing();})));
       if(a.raw)details.append(el("details",{},el("summary",{text:"Raw caption response"}),el("pre",{text:a.raw})));
       c.append(details);
@@ -283,15 +293,15 @@
     drawJobs();
   }
   async function upload(files,ref){
-    if(busy)return;lock(true,"upload");let count=0;const failures=[];
+    if(busy)return;lock(true,"upload");let count=0;const failures=[];meter("seqTaskProgress",0,1,true);
     try{for(const f of files){try{if(!EXT.test(f.name))throw Error("Unsupported image.");
-      const r=await uploadResumable({single:1,name:uid()+"-"+tidyName(f.name)},f,sent=>say("Uploading "+f.name+" "+Math.round(sent/Math.max(1,f.size)*100)+"%"));
+      const r=await uploadResumable({single:1,name:uid()+"-"+tidyName(f.name)},f,sent=>{meter("seqTaskProgress",sent,f.size,true);say("Uploading "+f.name+" "+Math.round(sent/Math.max(1,f.size)*100)+"%");});
       if(!r.ok||!r.data.path)throw Error(r.data.error||"No upload path.");
       const a={id:uid(),name:f.name,path:r.data.path,caption:"",time:"",evidence:""};
       if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,a.frame+1);p.anchors.push(a);}
       count++;save();draw();
     }catch(e){failures.push(f.name+": "+e.message);}}say(count+" uploaded. "+failures.join("; "),!!failures.length);}
-    finally{lock(false);draw();}
+    finally{lock(false);meter("seqTaskProgress",0,1,false);draw();}
   }
   async function wait(id){for(;;){const r=await api("/api/captions/sequence?id="+encodeURIComponent(id));if(r.status==="done")return r.text;
     if(!["loading","running"].includes(r.status)){const e=Error(r.error||"Caption "+r.status+".");e.terminal=true;e.status=r.status;throw e;}
@@ -313,7 +323,7 @@
   async function caption(tasks){
     if(busy||!tasks.length)return;
     if(p.pending){await recover();if(p.pending)return;}
-    lock(true,"caption");cancelled=false;
+    lock(true,"caption");cancelled=false;let completed=0;meter("seqTaskProgress",0,tasks.length,true);
     try{
       const st=await api("/api/studio/status"),q=await api("/api/studio/queue");
       if(st.state!=="idle"&&!st.rendering&&!st.worker_busy&&!q.job&&(!q.left||q.paused)){
@@ -322,9 +332,9 @@
         const r=await api("/api/captions/sequence",body(t));if(!r.id)throw Error(r.error||"Caption not accepted.");
         captionID=r.id;p.pending={id:r.id,kind:t.kind,anchor:t.a&&t.a.id,transition:t.id,append:!!t.append};save();
         if(cancelled)await cancelCurrent(r.id); // cancel requested while the POST was in flight
-        apply(p.pending,await wait(r.id));delete p.pending;captionID="";save();draw();
+        apply(p.pending,await wait(r.id));delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
       }say(cancelled?"Caption batch stopped.":"Caption batch finished.");
-    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";lock(false);draw();}
+    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";lock(false);if(cancelled||completed<tasks.length)meter("seqTaskProgress",0,1,false);draw();}
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;cancelled=false;lock(true,"caption");captionID=t.id;
     try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
@@ -379,8 +389,11 @@
         if(Array.isArray(m.continuation))c.append(el("details",{},el("summary",{text:"Actual native continuation piece prompts"}),el("pre",{text:JSON.stringify(m.continuation,null,2)})));
       }
       if(j.error)c.append(el("span",{class:"bad",text:j.error}));
+      let primaryVideo=null;
       for(const path of j.paths){const href="/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
-        if(/\.mp4$/i.test(path)){const video=el("video",{controls:true,preload:"metadata",src:href});c.append(video);const strip=guideStrip(j,video);if(strip)c.append(strip);}c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
+        if(/\.mp4$/i.test(path)){const video=el("video",{controls:true,preload:"metadata",src:href});c.append(video);if(!primaryVideo)primaryVideo=video;}c.append(el("a",{href,target:"_blank",rel:"noopener",text:path.split(/[\\/]/).pop()}));}
+      // One conditioned guide set per job, even with baseline and tweaked outputs.
+      if(primaryVideo){const strip=guideStrip(j,primaryVideo);if(strip)c.append(strip);}
       if(j.status==="waiting")c.append(btn("Remove job",async()=>{try{await api("/api/studio/queue/remove",{id:j.id});j.status="removed";save();poll();}catch(e){say(e.message,true);}}));
       c.append(el("details",{},el("summary",{text:"Exact render request"}),el("pre",{text:JSON.stringify(j.request,null,2)})));
       c.dataset.jobId=j.id;c.dataset.stamp=sig;
@@ -401,6 +414,12 @@
       if(changed)save();drawJobs();$("seqQueueStatus").textContent=q.paused?"Paused: "+q.reason:q.waiting||(q.job?"Studio queue active.":"Studio queue idle.");
       const st=await api("/api/studio/status");if(stale())return;
       $("seqDiagnostic").textContent=[st.status||st.state||"",Array.isArray(st.progress)?("Progress "+st.progress.join("/")):"",...(st.log||[])].filter(Boolean).join("\n");
+      const active=!!q.job||!!st.rendering||st.state==="loading", steps=Array.isArray(st.progress)?st.progress:[];
+      const measured=steps.length>=2&&Number.isFinite(steps[0])&&Number.isFinite(steps[1])&&steps[1]>0;
+      meter("seqRenderProgress",measured?steps[0]:NaN,measured?steps[1]:NaN,active);
+      $("seqRenderStage").textContent=!active?"":measured
+        ?"Studio worker: step "+steps[0]+" / "+steps[1]+" ("+Math.round(100*steps[0]/steps[1])+"%)"
+        :(st.state==="loading"?"Loading model; step count unavailable.":"Studio worker active; step count unavailable.");
       $("seqResume").disabled=!q.paused;$("seqPause").disabled=q.paused||!q.left;
     }catch(e){if(stale())return;$("seqQueueStatus").textContent=e.message;}
     if(!stale())timer=setTimeout(poll,1500);
