@@ -1186,6 +1186,18 @@ def _multi_person_notes(vals, image_folder, multi_person=True):
     return notes
 
 
+def _capture_caption_selection(values, previous=None):
+    """Keep the selected named instruction with the existing run settings (not a new training preset).
+    A queue edit keeps the queued association, and a new run uses the current Captions selection.
+    """
+    values = dict(values or {})
+    if "__caption_instruction" not in values:
+        values["__caption_instruction"] = (previous.get("__caption_instruction", {"task": ""})
+                                           if previous is not None else
+                                           captions.recaption_selection(load_state().get("captions")))
+    return values
+
+
 def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=None):
     """models: {pref key: path} in place of Preferences' (a run moved here trains on the files it was checked on)."""
     if family_key == refmod.KEY:
@@ -1210,6 +1222,10 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
     out_dir = str(values.get("LORA_OUTPUT_DIR") or "").strip() or default_output_dir()
     values.update(LORA_OUTPUT_DIR=out_dir, DATASET_CONFIG=os.path.join(DATASET_DIR, f"{_safe(name)}_web.toml"))
     captioner = captioner_for(prefs)
+    caption_state = load_state().get("captions") or {}
+    selection = values.get("__caption_instruction")
+    if not isinstance(selection, dict):
+        selection = captions.recaption_selection(caption_state)
     raw_ovr = prefs.get("caption_qwen_instructions")
     inputs = form.inputs(
         desc, values, models={**{k: pref_path(prefs, k) for k in form.model_keys(desc)}, **(models or {})},
@@ -1219,8 +1235,11 @@ def _plan(family_key, values, image_folder, resume="", ft_continue=None, models=
         inference_int8=str(prefs.get("inference_int8", "")).strip() in ("1", "True", "true"),
         captioner=captioner if captioner and os.path.isfile(captioner) else "",
         caption_overrides=dict(raw_ovr) if isinstance(raw_ovr, dict) else {},
-        caption_concept=str((load_state().get("captions") or {}).get("concept") or ""),
+        caption_concept=str(selection.get("concept", caption_state.get("concept")) or ""),
         send_only_swap=str(prefs.get("send_only_block_swap", "0")).strip() in ("1", "True", "true"))
+    if (selection.get("task") and inputs.get("loss_watch", {}).get("recaption") and inputs.get("captioner") and
+            not launch.multi_person_on(desc, inputs) and "exhaustive" in inputs.get("recaption_tasks", ())):
+        inputs["caption_overrides"] = captions.recaption_overrides(prefs, selection.get("task"))
     # auto-recaption's trigger word per folder: a sub-folder's or another subject's own (the Captions tab's for it, else
     # the word its captions open with), never the training folder's
     trig = {launch.item_prefix(rel): subject_trigger(f, ext) for rel, f in launch.run_subfolders(desc, inputs)}
@@ -1978,7 +1997,9 @@ def _continue_run(run_id, more="", queue_ok=True, values=None, raw_wait=False):
     pt = _continue_point(rec)
     if pt is None:
         return {"error": "Nothing to continue from: this run's saved state isn't there any more."}
-    values = {k: v for k, v in (values or rec.get("values") or {}).items() if not str(k).startswith("__")}
+    values = {k: v for k, v in (values or rec.get("values") or {}).items()
+              if not str(k).startswith("__") or k == "__caption_instruction"}
+    values.setdefault("__caption_instruction", {"task": ""})
     if str(more or "").strip():
         try:
             values[pt["key"]] = str(int(str(more).strip()))
@@ -2203,6 +2224,8 @@ def _training_waits():
 
 
 def _start_one(family_key, values, image_folder, resume, ft_continue, note, models, carry):
+    if resume or ft_continue:
+        values = _capture_caption_selection(values, previous=values or {})
     with _lock:
         if _run["proc"] is not None and _run["proc"].poll() is None or _run["state"] in ("starting", "running"):
             return {"error": "A run is already going. Stop or pause it first."}
@@ -2321,13 +2344,14 @@ def _queue_starter(item):
         captions.when_done(lambda result, lab=item.get("lora"): webqueue.on_run_ended(result, lab, _queue_starter))
         return True, ""
     try:
-        cid = (item.get("values") or {}).get("__continue")
+        values = _capture_caption_selection(item.get("values"), previous=item.get("values") or {})
+        cid = values.get("__continue")
         with _gpu_wait_lock:
             if _gpu_wait["n"]:                   # a Resume / Continue waiting for Studio starts first
                 return False, "wait-soon: a run waiting for the GPU starts first"
-        r = (_continue_run(cid, item["values"].get("__more") or "", queue_ok=False, values=item["values"],
+        r = (_continue_run(cid, values.get("__more") or "", queue_ok=False, values=values,
                            raw_wait=True) if cid else
-             _start(item["family"], item["values"], item.get("image_folder") or "", raw_wait=True))
+             _start(item["family"], values, item.get("image_folder") or "", raw_wait=True))
     except Exception as e:
         return False, str(e)
     if r.get("ok"):
@@ -3136,6 +3160,24 @@ def _upload_part_lock(part):
         return _upload_part_locks.setdefault(part, threading.Lock())
 
 
+def _cleanup_completed_training_parts(dest, name):
+    """Best-effort stale upload cleanup once the destination is complete."""
+    if not os.path.isfile(os.path.join(dest, name)):
+        return
+    prefix = f".{name}."
+    try:
+        with os.scandir(dest) as entries:
+            for entry in entries:
+                if (entry.name.startswith(prefix) and entry.name.endswith(".part")
+                        and re.fullmatch(r"[A-Za-z0-9_-]{12,80}", entry.name[len(prefix):-5])):
+                    try:
+                        os.unlink(entry.path)
+                    except OSError:
+                        pass  # an active writer or denied cleanup must not change publication
+    except OSError:
+        pass
+
+
 def upload_status(folder, name, single, size, mtime=None, into="", upload_id=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
@@ -3143,6 +3185,8 @@ def upload_status(folder, name, single, size, mtime=None, into="", upload_id="")
     name, ext, dest, tmp = _upload_target(folder, name, single, into)
     tmp = _training_upload_part(tmp, into, upload_id)
     final = os.path.join(dest, name)
+    if into:
+        _cleanup_completed_training_parts(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
         return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
@@ -3160,10 +3204,7 @@ def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=N
     with _upload_part_lock(tmp):
         final = os.path.join(dest, name)
         if into and os.path.exists(final):
-            try:
-                os.remove(tmp)  # an orphaned losing resume cannot complete once final exists
-            except FileNotFoundError:
-                pass
+            _cleanup_completed_training_parts(dest, name)
             raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
         have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
         if offset != (0 if offset == 0 else have):
@@ -3233,8 +3274,16 @@ def _publish_upload_no_replace(tmp, final):
             err = ctypes.get_errno()
             if err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
                 raise OSError(err, os.strerror(err), final)
-    os.link(tmp, final)  # safe fallback on filesystems that support links
-    os.remove(tmp)
+    try:
+        os.link(tmp, final)  # atomic fallback where links are supported
+    except OSError as exc:
+        if exc.errno in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+            raise ValueError("This training filesystem cannot safely publish files without replacement.") from exc
+        raise
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass  # the complete published inode is authoritative; cleanup is best effort
 
 
 def _finish_upload(name, ext, dest, tmp, single, into=False):
@@ -3282,6 +3331,7 @@ def _finish_upload(name, ext, dest, tmp, single, into=False):
             # same directory, so both names refer to the completed bytes until unlink.
             try:
                 _publish_upload_no_replace(tmp, final)
+                _cleanup_completed_training_parts(dest, name)
             except FileExistsError:
                 try:
                     os.remove(tmp)
@@ -4234,7 +4284,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({**{k: it.get(k) for k in ("id", "kind", "image_folder", "lora")},
                                   "body": it.get("body") or {}})
             return self.json({**{k: it.get(k) for k in ("id", "family", "image_folder", "lora")},
-                              "values": {k: v for k, v in (it.get("values") or {}).items() if not str(k).startswith("__")},
+                              "values": {k: v for k, v in (it.get("values") or {}).items()
+                                         if not str(k).startswith("__") or k == "__caption_instruction"},
                               "continues": bool((it.get("values") or {}).get("__continue"))})
         if path == "/api/runs/loss":                 # a run's loss by step (the loss graph); live=1: the run going now
             from fizgig.training import step_log
@@ -4989,9 +5040,11 @@ class Handler(BaseHTTPRequestHandler):
             if path in ("/api/queue/add", "/api/queue/update"):   # Add to queue (or a queued run edited): checked
                 fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""  # like Start
                 editing = str(b.get("id") or "") if path == "/api/queue/update" else ""
-                if path == "/api/queue/update" and webqueue.get(editing) is None:
+                old = webqueue.get(editing) if editing else None
+                if path == "/api/queue/update" and old is None:
                     return self.json({"error": "That run has left the queue (it started, or was removed) - add "
                                                "this as a new one instead."}, 400)
+                vals = _capture_caption_selection(vals, previous=(old.get("values") or {}) if old else None)
                 desc, inputs, plan = _plan(fam, vals, folder)
                 if plan.problems:
                     return self.json({"problems": plan.problems})
@@ -5105,7 +5158,7 @@ class Handler(BaseHTTPRequestHandler):
                                   "warnings": launch.start_checks(desc, inputs, b.get("image_folder") or "")
                                   if desc is not None and not plan.problems else []})
             if path == "/api/start":
-                fam, vals, folder = b.get("family", ""), b.get("values") or {}, b.get("image_folder") or ""
+                fam, vals, folder = b.get("family", ""), _capture_caption_selection(b.get("values")), b.get("image_folder") or ""
                 _d0, _in0, _p0 = _plan(fam, vals, folder)
                 taken = name_taken(vals, _in0) if _d0 is not None else ""
                 if taken:                        # a name already used in that output folder: never a second run of it
@@ -5767,10 +5820,19 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/captions/unload":
                 return self.json({"ok": captions.unload()})
             if path == "/api/captions/instruction":
-                ovr = captions.instruction_override(load_prefs(), str(b.get("key") or "custom"),
-                                                    str(b.get("text") or ""))
-                update_prefs({"caption_qwen_instructions": ovr})
-                return self.json({"ok": True})
+                # Read, validate and write under one lock: two simultaneous saves must not lose each other's changes.
+                with _lock:
+                    p = load_prefs()
+                    if b.get("action"):
+                        changes, reply = captions.change_instruction_preset(p, b)
+                    else:
+                        key = str(b.get("key") or "custom")
+                        changes = {"caption_qwen_instructions": captions.instruction_override(p, key, str(b.get("text") or ""))}
+                        reply = {"ok": True}
+                    if changes:
+                        p.update(changes)
+                        _write_json(PREFS_FILE, p)
+                return self.json(reply)
             if path == "/api/royale/render":
                 from fizgig.web import royale
                 fams = {d.key: d for d in royale.families()}
