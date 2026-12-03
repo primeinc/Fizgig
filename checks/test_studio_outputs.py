@@ -56,8 +56,10 @@ def test_direct_studio_saves_are_in_render_history(tmp_path, monkeypatch):
                      gens={17: {"seed": 8}}, baseline="", baseline_media="", tweaked_media="",
                      tweaked=_pane(tmp_path, "direct.png", b"preview bytes"))
     path = studio.save_output("tweaked")["path"]
-    rows = studio_queue.history()["items"]
-    assert len(rows) == 1 and rows[0]["kind"] == "studio_saved"
+    # A separate test may have left an in-memory native queue job: assert only
+    # the saved-media archive record, not the global scheduler's total length.
+    rows = [r for r in studio_queue.history()["items"] if r["kind"] == "studio_saved"]
+    assert len(rows) == 1
     assert rows[0]["paths"] == [path]
     assert not studio_queue.history(item_id=rows[0]["id"])["item"].get("load")
 
