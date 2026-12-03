@@ -457,6 +457,10 @@ def generate_caption(conditioner: "Qwen3VLConditioner", image_path, *,
         torch.random.set_rng_state(cpu_state)
         if cuda_states is not None:
             torch.cuda.set_rng_state_all(cuda_states)
+    # Sequence Studio requires lossless evidence. A budget-exhausted generation may
+    # omit the end of a caption or JSON; reject it rather than saving partial text.
+    if preserve_raw and out.shape[1] - inputs["input_ids"].shape[1] >= max_new_tokens:
+        raise ValueError(f"Caption reached its {max_new_tokens}-token output budget. Increase the limit and retry.")
     text = proc.batch_decode(out[:, inputs["input_ids"].shape[1]:], skip_special_tokens=True)[0]
     # Structured output (e.g. timestamp evidence) must not be rewritten into prose.
     return text.strip() if preserve_raw else _strip_caption_preamble(" ".join(text.split()).strip())

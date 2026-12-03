@@ -1398,10 +1398,14 @@
                 <label class="seq-field"><span>Keystone analysis</span><textarea id="seqAnchorInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
+                <label class="seq-field"><span>Caption output token budget (64–2048)</span><input type="number" id="seqTokens" min="64" max="2048" step="1" value="512"></label>
+                <p class="seq-note">If a model reaches this token budget without finishing, Sequence Studio reports an error instead of silently saving incomplete output. Increase it and retry.</p>
               </details>
             </div></div>
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
-              <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
+              <div class="seq-track-label">Render strategy · choose by conditioning behavior</div>
+              <div id="seqModeChoices" class="seq-strategy-choices" role="group" aria-label="Render strategies"></div>
+              <details><summary>Advanced: native strategy selector</summary><label class="seq-field"><span>Strategy</span><select id="seqMode" disabled></select></label></details>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
               <p class="seq-note" id="seqReadiness" role="status">Select a compatible model and analyze at least two keystones.</p>
               <div id="seqAssemblyOpts" class="seq-actions" hidden>

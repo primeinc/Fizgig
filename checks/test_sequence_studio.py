@@ -27,6 +27,10 @@ def test_order_and_path_validation(tmp_path):
     for bad in [[a, outside], [], [a] * 9, [str(root / "missing.png")]]:
         with pytest.raises(ValueError):
             caption_inputs({**body, "paths": bad}, root)
+    assert caption_inputs({**body, "max_tokens": 2048}, root)[2] == 2048
+    for bad_tokens in [63, 2049, 256.5, True]:
+        with pytest.raises(ValueError):
+            caption_inputs({**body, "max_tokens": bad_tokens}, root)
     with pytest.raises(ValueError):
         result_path(root, "../outside")
 

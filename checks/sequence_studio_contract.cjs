@@ -235,9 +235,14 @@ async function run(source) {
   // Standalone continuity refresh must respect the same worker limit as Analyze All.
   await $("seqAnchorDrop").fire("drop",{dataTransfer:{files:Array.from({length:7},(_,i)=>({name:"extra"+i+".png",size:100}))},preventDefault(){}});await idle();
   eq(project().anchors.length,11,"Regression fixture contains more than 8 keystones");
+  $("seqTokens").value="1024";await $("seqTokens").fire("change");
+  eq(project().captionTokens,1024,"Adjustable caption budget persisted");
+  eq(C.fitCanvas(1.8,layout,project()),{width:768,height:640},"Closest native landscape canvas selected");
+  eq(C.fitCanvas(.6,layout,project()),{width:640,height:768},"Closest native portrait canvas selected");
   const globalStart=calls.length;await $("seqGlobalOnly").click();await idle();
   const globalCalls=calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").map(c=>c.body.paths);
   eq(globalCalls.map(a=>a.length),[7,5],"Standalone global refresh batches at server limit");
+  check(calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").every(c=>c.body.max_tokens===1024),"Configured token budget reaches native worker");
   eq(globalCalls[0].at(-1),globalCalls[1][0],"Global batches overlap by one anchor");
   eq(globalCalls.flat().filter((p,i,all)=>i===0||p!==all[i-1]).length,11,"Every keystone is included once in order");
   return checks;
