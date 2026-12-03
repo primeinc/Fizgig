@@ -77,7 +77,7 @@
     if(ref&&L.indexed_guides)out.push(["pairwise","Pairwise mixed guides (experimental)"]);
     if(L.indexed_guides)out.push(["window",ref?"Multi-anchor mixed window (experimental)":"One multi-anchor window"]);
     if(L.indexed_guides&&L.pieces)out.push(["continuation",ref?"Mixed continuation (experimental)":"Multi-anchor continuation"]);
-    if(!ref&&slots.includes("first"))out.push(["forward","Forward animation (start frame only)"]);
+    if(!ref&&slots.includes("first")&&L.first_frame_ready!==false)out.push(["forward","Forward animation (start frame only)"]);
     return out;
   };
   const independent=mode=>["pairwise","forward","reference"].includes(mode);
@@ -106,6 +106,7 @@
   }
   function plan(p,L,only){
     validate(p);if(!L||!choices(p,L).length)throw Error("Select a supported video model using the app model switch.");
+    if(L.first_frame_ready===false&&p.mode==="forward")throw Error("Configure Vimoo SigLIP in Preferences before queuing first-frame animation.");
     if(!choices(p,L).some(([mode])=>mode===p.mode))throw Error("This strategy is not supported by the selected model/checkpoint.");
     const g=L.clip, edge=g.edge_multiple||32;
     num(p.width,edge,4096,"Width");num(p.height,edge,4096,"Height");

@@ -152,6 +152,10 @@ async function run(source) {
   let v=project();
   eq(stable(v),stable(intent),"Switching family preserves timeline, prompts, refs, and jobs");
   eq(v.mode,"forward","Vimoo exposes only forward generation");
+  check(!C.choices(v,{...vimoo,first_frame_ready:false}).some(([mode])=>mode==="forward"),"Missing Vimoo SigLIP blocks the forward choice");
+  let missingSiglip=false;
+  try { C.plan({...v,mode:"forward"},{...vimoo,first_frame_ready:false}); } catch(e) { missingSiglip=/SigLIP/.test(e.message); }
+  check(missingSiglip,"Missing Vimoo SigLIP rejects before queueing");
   eq(v.steps,12,"Vimoo uses native distilled defaults");
   eq(v.width,832,"Vimoo uses native canvas defaults");
   eq($("seqTransitionTrack").children.length,3,"All transitions have selectable timeline blocks");

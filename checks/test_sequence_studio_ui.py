@@ -33,6 +33,8 @@ def test_sequence_uses_real_family_switch_and_layout_capabilities():
 
     layout = lambda name: studio.layout(get(name), {}, lambda _prefs, _key: "")
     h3, vimoo = layout("minimax"), layout("vimoo")
+    assert not vimoo["video"]["first_frame_ready"]
+    assert h3["video"]["first_frame_ready"]
     assert h3["kind"] == vimoo["kind"] == "video"
     hv, vv = h3["video"], vimoo["video"]
     assert hv["frame_slots"] == ["first", "last"]

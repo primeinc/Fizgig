@@ -1298,6 +1298,7 @@ def layout(desc, prefs, pref_path, samples=None):
                       "models": [c.label for c in vc.checkpoints],
                       "references": {c.label: c.references for c in vc.checkpoints},
                       "frame_slots": list(getattr(desc.workbench_engine_class(), "keyframe_slots", ("first", "last"))),
+                       "first_frame_ready": desc.key != "vimoo" or have("vimoo_siglip"),
                       "indexed_guides": bool(getattr(desc.workbench_engine_class(), "supports_indexed_keyframes", False)),
                       "speed_available": bool(sp and (have(sp.pref_key) or os.path.isfile(desc.model_path("speed_lora", look) or ""))),
                       # the clip row's own defaults and labels: the confirm regime's steps and speed-LoRA strength,
