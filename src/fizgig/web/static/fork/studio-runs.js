@@ -318,6 +318,8 @@
       if(q.left)lines.push("Next Studio: "+(q.items.find(j=>j.status==="waiting")?.label||q.left+" waiting"));
       if(q.paused&&q.left)lines.push("Studio queue paused: "+(q.reason||"use Resume in Studio"));
       if(q.waiting)lines.push(q.waiting);
+      if(q.persistence_error)lines.push("Studio queue persistence error: "+q.persistence_error);
+      if(q.history_error)lines.push("Studio history error: "+q.history_error);
       const bar=$("sideActivityProgress"),step=Array.isArray(st.progress)?st.progress:[];
       const studioActive=!!(q.job||st.rendering||st.state==="loading");
       const measured=step.length>=2&&Number.isFinite(step[0])&&Number.isFinite(step[1])&&step[1]>0;
@@ -329,8 +331,15 @@
         else bar.removeAttribute("value");
         bar.setAttribute("aria-label",studioActive?"Studio worker step progress":"Captioning completed images");
       }
-      $("sideActivityList").replaceChildren(...(lines.length?lines:["No active training or Studio render." ])
-        .map(t=>el("div",{class:"side-queue-row",text:t})));
+      const list=(lines.length?lines:["No active training or Studio render."])
+        .map(t=>el("div",{class:"side-queue-row",text:t}));
+      const next=q.items.find(j=>j.status==="waiting");
+      if(next?.preview?.length)list.push(el("div",{class:"side-next-preview"},
+        el("span",{class:"seq-note",text:"Next Studio source images (not generated output)"}),
+        ...next.preview.map((p,i)=>el("img",{
+          src:"/api/thumb?path="+encodeURIComponent(p.path)+"&t="+encodeURIComponent(TOKEN),
+          alt:"Source image "+(i+1)+" for next queued Studio job",loading:"lazy"}))));
+      $("sideActivityList").replaceChildren(...list);
       $("sideActivityBadge").textContent=studioActive?"Rendering":captionActive?"Captioning":train?.running?"Training":q.left?"Queued":lines.length?"Active":"Idle";
     }catch(e){$("sideActivityList").textContent="Activity unavailable: "+e.message;}
     finally{activityPending=false;}

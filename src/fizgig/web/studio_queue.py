@@ -198,14 +198,20 @@ def rerun(item_id):
     return add(load, render, label, lora, model, context, copy.deepcopy(src.get("snapshot")))
 
 
-def _save():
+def _save(strict=False):
+    """Persist the real execution queue, never claim successful admission if disk refused."""
     tmp = QUEUE_FILE + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(_q["items"], f, default=str)
         os.replace(tmp, QUEUE_FILE)
-    except OSError:
-        pass
+    except OSError as exc:
+        _q["persistence_error"] = str(exc)
+        if strict:
+            raise ValueError("Could not persist Studio queue: " + str(exc)) from exc
+        return False
+    _q["persistence_error"] = ""
+    return True
 
 
 def configure(load, busy):
@@ -244,12 +250,25 @@ def _waiting():
     return [i for i in _q["items"] if i.get("status") == "waiting"]
 
 
+def _public_item(i):
+    fields = ("id", "label", "status", "paths", "error", "queued_at", "lora",
+              "model", "metrics", "context", "queued_ts")
+    out = {k: i.get(k) for k in fields}
+    # Source thumbnails for the next queued GPU job, never a fabricated output preview.
+    if i.get("status") == "waiting":
+        guides = ((i.get("render") or {}).get("extra") or {}).get("keyframes") or []
+        out["preview"] = [{"path": v["path"], "slot": str(v.get("slot") or "")[:30]}
+                          for v in guides if isinstance(v, dict) and
+                          isinstance(v.get("path"), str) and len(v["path"]) <= 4096][:2]
+    return out
+
+
 def status():
     with _lock:
-        return {"items": [{k: i.get(k) for k in ("id", "label", "status", "paths", "error", "queued_at", "lora",
-                                                 "model", "metrics", "context", "queued_ts")} for i in _q["items"]],
+        return {"items": [_public_item(i) for i in _q["items"]],
                 "paused": _q["paused"], "reason": _q["reason"], "waiting": _q["waiting"],
-                "left": len(_waiting()), "job": _q["job"], "history_error": _q.get("history_error", "")}
+                "left": len(_waiting()), "job": _q["job"], "history_error": _q.get("history_error", ""),
+                "persistence_error": _q.get("persistence_error", "")}
 
 
 def add(load, render, label, lora="", model="", context=None, snapshot=None):
@@ -278,7 +297,11 @@ def add(load, render, label, lora="", model="", context=None, snapshot=None):
         item["snapshot"] = copy.deepcopy(snapshot)
     with _lock:
         _q["items"].append(item)
-        _save()
+        try:
+            _save(strict=True)
+        except ValueError:
+            _q["items"].remove(item)
+            raise
     _wake.set()
     return item
 

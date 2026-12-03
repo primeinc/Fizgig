@@ -212,6 +212,30 @@ def test_sequence_snapshot_survives_history_clear_and_rerun(q):
                          context={"project_id": "p"}, snapshot={**snapshot, "id": "other"})
 
 
+def test_unwritable_queue_refuses_to_admit_job(q, monkeypatch, tmp_path):
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "missing" / "studio_queue.json"))
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        _job("unwritable")
+    assert not studio_queue.status()["items"]
+    assert studio_queue.status()["persistence_error"]
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "studio_queue_restored.json"))
+    added = _job("writable")
+    assert studio_queue.status()["items"][0]["id"] == added["id"]
+    assert not studio_queue.status()["persistence_error"]
+
+
+def test_waiting_queue_source_preview_is_bounded_and_sanitized(q):
+    data={"state":{"prompt":"private long prompt"}, "extra":{"keyframes":[
+        {"slot":"first","path":"/uploads/a.png"},
+        {"slot":"last","path":"/uploads/b.png"},
+        {"slot":"ref1","path":"/uploads/c.png"}]}}
+    studio_queue.add({"family":"minimax"}, data, "reconstruction")
+    item=studio_queue.status()["items"][0]
+    assert item["preview"]==[{"slot":"first","path":"/uploads/a.png"},
+                             {"slot":"last","path":"/uploads/b.png"}]
+    assert "render" not in item and "private long prompt" not in str(item)
+
+
 def test_completed_render_history_survives_queue_eviction_and_clear(q):
     count = studio_queue.DONE_KEEP + 4
     ids = []

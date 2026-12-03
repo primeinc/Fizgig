@@ -52,7 +52,7 @@ async function run(source){
       return {id:"rerun-new"};
     }
     if(path==="/api/studio/queue")return {items:[{id:"live",label:"Queued native render",status:"rendering"},
-      {id:"next",label:"Next native render",status:"waiting"}],job:"live",left:1,waiting:"",paused:false,reason:""};
+      {id:"next",label:"Next native render",status:"waiting",preview:[{path:"/upload/next-a.png",slot:"first"}]}],job:"live",left:1,waiting:"",paused:false,reason:""};
     if(path==="/api/studio/status")return {state:"ready",rendering:true,progress,status:"Rendering"};
     if(path==="/api/captions/status")return caption;
     throw Error("Unexpected endpoint "+path);
@@ -89,6 +89,8 @@ async function run(source){
   const bar=$("sideActivityProgress");
   check(bar.value===3&&bar.max===6&&!bar.hidden,"Sidebar displays native worker 3/6 step progress");
   check(walk($("sideActivityList")).some(n=>n.textContent.includes("Training: MyLoRA")),"Training and Studio reported together");
+  check(walk($("sideActivityList")).some(n=>n.tag==="img"&&n.attrs.src?.includes("next-a.png")),
+    "Sidebar previews actual source images for next queued job, not fabricated output");
   clock+=3000;progress=null;
   await ui.activity({running:false,state:"idle"});await flush();
   check(bar.indeterminate&&!bar.hidden,"Unknown worker step count is indeterminate, not invented");
