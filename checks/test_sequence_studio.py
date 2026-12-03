@@ -125,6 +125,9 @@ def test_sequence_preserves_structured_model_output(tmp_path):
     ordinary = cap.caption(Image.open(a), CaptionRequest(instruction="Describe."))
     assert ordinary.text == _strip_caption_preamble(" ".join(raw.split()).strip())
     assert ordinary.text != raw
+    # Sequence results must fail, not silently save, if the model uses its entire budget.
+    with pytest.raises(ValueError, match="reached its 1-token output budget"):
+        cap.caption(Image.open(a), CaptionRequest(instruction="Describe.", max_new_tokens=1, preserve_raw=True))
 
 
 def test_result_atomic_and_missing(tmp_path):
