@@ -5,7 +5,7 @@ async function run(source){
   const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
   const jobs=[
     {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
-      context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise",segment:"B to C",segment_index:"1",segment_count:"2"},
+      context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise",segment:"B to C",segment_index:"1",segment_count:"2"},has_snapshot:true,
       paths:["/out/one_original.mp4","/out/one_tweaked.mp4"],metrics:{render_seconds:14}},
     {id:"j2",label:"Transition A to B",status:"failed",model:"H3",seed:43,queued_at:"2026-12-03 00:00",queued_ts:20,
       context:{project_id:"p1",project_name:"Sequence one",run_id:"r2",strategy:"continuation",segment:"A to B",segment_index:"0",segment_count:"2"},
@@ -76,6 +76,8 @@ async function run(source){
   check(discovered,"Old saved files can be indexed through the real UI action");
   const restored=all.find(n=>n.tag==="button"&&n.textContent==="Continue editing this saved sequence…");
   check(!!restored,"Saved attempts expose a project-specific editor restore action");
+  check(all.some(n=>n.textContent?.includes("Legacy attempt: no editor snapshot")),
+    "Old attempts without saved editor state do not offer a misleading Continue action");
   await restored.click();await flush();
   check(restoredId==="p1"&&navigated==="sequence","Continue editing restores the selected saved Sequence project, not the current browser project");
   const chooser=all.find(n=>n.attrs.class==="studio-run-rerun");

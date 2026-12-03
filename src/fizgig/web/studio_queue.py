@@ -88,7 +88,8 @@ def history(limit=100, offset=0, project_id="", item_id=""):
                   "ended_at", "paths", "error", "metrics", "context")
         return {"items": [{**{k: copy.deepcopy(r.get(k)) for k in fields},
                            "seed": (r.get("render") or {}).get("state", {}).get("seed"),
-                           "steps": (r.get("render") or {}).get("extra", {}).get("video", {}).get("steps")}
+                           "steps": (r.get("render") or {}).get("extra", {}).get("video", {}).get("steps"),
+                           "has_snapshot": isinstance(r.get("snapshot"), dict)}
                           for r in rows[offset:offset + limit]],
                 "total": len(rows), "error": error}
 

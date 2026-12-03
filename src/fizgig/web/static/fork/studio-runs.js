@@ -251,7 +251,11 @@
             jobs.length+" job"+(jobs.length===1?"":"s")+" · "+jobs.filter(x=>x.status==="done").length+" saved"}));
         group.open=p.runs.size===1;
         group.append(...jobs.map(jobDetails));
-        if(key!=="native")group.append(button("Continue editing this saved sequence…",()=>restoreSequence(jobs)));
+        if(key!=="native"){
+          if(jobs.some(j=>j.has_snapshot))
+            group.append(button("Continue editing this saved sequence…",()=>restoreSequence(jobs)));
+          else group.append(note("Legacy attempt: no editor snapshot was archived. Inspect saved native settings or open your existing project JSON."));
+        }
         const assembly=assemblyChooser(jobs);if(assembly)group.append(assembly);inner.append(group);
       }
       if(key!=="native")inner.append(note("Choose Continue editing on a specific attempt to restore its saved project snapshot. Original outputs and settings remain in this history."));

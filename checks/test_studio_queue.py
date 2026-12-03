@@ -205,6 +205,7 @@ def test_sequence_snapshot_survives_history_clear_and_rerun(q):
     studio_queue.clear_done()
     old = studio_queue.history(item_id=item["id"])["item"]
     assert old["snapshot"]["name"] == "Original"
+    assert studio_queue.history()["items"][0]["has_snapshot"] is True
     redo = studio_queue.rerun(item["id"])
     assert redo["snapshot"]["name"] == "Original"
     with pytest.raises(ValueError, match="does not match"):
