@@ -4,6 +4,7 @@ Use a fresh anonymous git clone at a pinned commit. Never archive an Actions
 checkout whose local Git configuration may contain the workflow auth header.
 """
 import hashlib
+import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -50,11 +51,17 @@ def build(source, destination):
         if not (source / rel).is_file():
             raise RuntimeError(f"Required installer file is missing: {rel}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    entries = sorted(source.rglob("*"))
-    for p in entries:
+    # Only archive Git-tracked application files. A clean git status does NOT
+    # exclude ignored .env / secrets; walking source.rglob would leak them.
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=source).split(b"\0")
+    app_files = [source / os.fsdecode(item) for item in tracked if item]
+    metadata = [p for p in (source / ".git").rglob("*") if p.is_file() or p.is_symlink()]
+    files = sorted(set(app_files + metadata))
+    for p in files:
         if p.is_symlink():
             raise RuntimeError(f"Refuse to package a symbolic link: {p.relative_to(source)}")
-    files = [p for p in entries if p.is_file()]
+        if not p.is_file():
+            raise RuntimeError(f"Missing tracked source file: {p.relative_to(source)}")
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
         for p in files:
             rel = p.relative_to(source).as_posix()

@@ -79,3 +79,16 @@ def test_windows_bundle_rejects_symlink_directory_outside_checkout(tmp_path):
     git(src, "commit", "-m", "directory symlink fixture")
     with pytest.raises(RuntimeError, match="symbolic link"):
         build(src, tmp_path / "unsafe.zip")
+
+
+def test_windows_bundle_never_archives_gitignored_private_files(tmp_path):
+    src = fixture(tmp_path)
+    excluded = src / ".git" / "info" / "exclude"
+    excluded.write_text(excluded.read_text(encoding="utf-8") + "\n.env\n", encoding="utf-8")
+    (src / ".env").write_text("PRIVATE_CREDENTIAL=do-not-ship", encoding="utf-8")
+    assert not git(src, "status", "--porcelain")
+    output = tmp_path / "safe.zip"
+    build(src, output)
+    with zipfile.ZipFile(output) as archive:
+        assert "Fizgig/.env" not in archive.namelist()
+        assert all(b"PRIVATE_CREDENTIAL" not in archive.read(name) for name in archive.namelist())
