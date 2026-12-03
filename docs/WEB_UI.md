@@ -246,6 +246,8 @@ The training folder on the Start tab is a folder on the machine running Fizgig. 
 
 To add pictures to the training folder you already have, drop them (or a folder of them) anywhere on the **Image Prep** or **Captions** tab: they go into the training folder picked on Start, with their caption files, and the tab shows them. A file whose name is already in the folder is left out and named, never replaced; rename it to add it.
 
+Training-folder upload arbitration protects simultaneous browser requests handled by one Fizgig web-server process. Do not run separate Fizgig server processes writing to the same training folder: the per-upload locks are process-local, not cross-process filesystem locks. This is a deployment boundary, not a guarantee that two independent servers coordinate their uploads.
+
 It takes pictures, `.mp4` clips, songs (`.wav`, `.mp3`, `.flac`, `.m4a`), caption `.txt` files, ACE-Step's `.json` song details, and `.zip` files, which are unpacked as they arrive. Anything else is left out and listed. Convert other video formats (`.mov`, `.webm`) to `.mp4` first.
 
 Uploads go into the Preferences → Training data folder, in a folder with the name you typed. On a pod that is `/workspace/datasets`, on the volume. When it isn't set, they go into `training_data` inside the Fizgig folder. Uploading again with the same name adds to that folder. Files go up in 8 MB pieces: a dropped connection carries on where it stopped, and uploading the same folder again skips the files already there (same name and size), so only what's missing is sent. The progress line shows the file and the whole batch. For a big dataset, uploading the files themselves is still gentler than one huge zip, which has to arrive in full before it is unpacked.

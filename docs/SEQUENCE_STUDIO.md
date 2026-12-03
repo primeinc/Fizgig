@@ -4,7 +4,7 @@ This is an experimental, model-aware workbench in the Fizgig web application, no
 
 ## Start the experiment
 
-Use the normal Fizgig installation and launch procedure on the experimental branch. Restart the running server after checkout. Set the ordinary MiniMax H3 DiT, VAE, text encoder and optional Turbo/LoRA settings in Preferences. Configure Qwen3-VL through the existing caption model preference (the Krea 2 encoder or secondary model). Select Sequence Studio in the sidebar and choose MiniMax H3 through its App model selector. It is the same model selection used by Start, Samples and Training, not a private Sequence Studio model list.
+Use the normal Fizgig installation and launch procedure on the current `master` branch. Restart the running server after checkout. Set the ordinary MiniMax H3 DiT, VAE, text encoder and optional Turbo/LoRA settings in Preferences. Configure Qwen3-VL through the existing caption model preference (the Krea 2 encoder or secondary model). Select Sequence Studio in the sidebar and choose MiniMax H3 through its App model selector. It is the same model selection used by Start, Samples and Training, not a private Sequence Studio model list.
 
 1. Drop four ordered photographs in Timeline keystones; drop unrelated appearance guides in References instead.
 2. Set the project timeline to 124 frames, then set keystone indices to 0, 22, 57 and 123 (24 FPS). The last index is 123, not 124. Drag the timeline markers or type frame/second values. Reorder photo cards without changing the time slots.
@@ -54,7 +54,7 @@ Use the reference checkpoint separately when assessing mixed appearance-referenc
 - No automatic source-time inference without human review, EXIF/OCR cleanup, optical-flow routing, scene-cut classifier or stabilization. Images use the existing upright/color-space handling and centered Studio crop.
 - No final sequence assembly, retiming, hard-anchor insertion or claimed reconstruction of unrecorded events. Pairwise outputs are independent test clips; continuation produces a native joined clip.
 - CPU tests verify controller behavior, request shape, API auth and worker dispatch without model weights. They cannot demonstrate GPU output quality or throughput.
-- The existing upstream signature gate is unchanged; it may report drift unrelated to this branch. The Sequence Studio CPU workflow independently executes the actual experiment tests and the existing CPU suite.
+- The existing upstream signature gate and complete CPU suite run in `.github/workflows/checks.yml`. Sequence Studio's dedicated workflow runs its focused controller, native subsystem and Chromium acceptance without repeating the complete CPU suite. The `windows-upload` job in Checks separately verifies the training-folder concurrent upload and resume contracts using a Windows runner.
 
 
 ### Per-job measurements

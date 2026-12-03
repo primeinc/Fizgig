@@ -2,6 +2,7 @@
 picked on Start and nowhere else, takes pictures, clips, songs and captions (never a zip), and never replaces a file
 already there - a different file of the same name is refused; the same file again counts as done."""
 import io
+import os
 
 import pytest
 
@@ -221,6 +222,7 @@ def test_losing_resume_cleaned_on_status_and_success(folder):
     assert (folder / "stale.png").read_bytes() == b"BBBBBBBB"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hard-link fallback is bypassed by Windows os.rename")
 def test_fallback_publication_cleanup_failure_is_still_success(folder, monkeypatch):
     import errno
     real_unlink = server.os.remove
@@ -243,6 +245,7 @@ def test_fallback_publication_cleanup_failure_is_still_success(folder, monkeypat
     assert (folder / "cleanup.png").read_bytes() == b"correct"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX hard-link fallback is bypassed by Windows os.rename")
 def test_when_rename_and_links_unavailable_publication_never_exposes_partial(folder, monkeypatch):
     import errno
     class UnsupportedRename:
