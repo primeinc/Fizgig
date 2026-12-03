@@ -66,3 +66,16 @@ def test_windows_bundle_rejects_untracked_update_branch(tmp_path):
     git(src, "branch", "--unset-upstream")
     with pytest.raises(RuntimeError, match="upstream"):
         build(src, tmp_path / "unupdatable.zip")
+
+
+def test_windows_bundle_rejects_symlink_directory_outside_checkout(tmp_path):
+    src = fixture(tmp_path)
+    outside = tmp_path / "confidential-directory"
+    outside.mkdir()
+    (outside / "private.txt").write_text("not public", encoding="utf-8")
+    link = src / "linked-directory"
+    link.symlink_to(outside, target_is_directory=True)
+    git(src, "add", link.name)
+    git(src, "commit", "-m", "directory symlink fixture")
+    with pytest.raises(RuntimeError, match="symbolic link"):
+        build(src, tmp_path / "unsafe.zip")

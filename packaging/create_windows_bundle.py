@@ -50,10 +50,11 @@ def build(source, destination):
         if not (source / rel).is_file():
             raise RuntimeError(f"Required installer file is missing: {rel}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    files = sorted(p for p in source.rglob("*") if p.is_file())
-    for p in files:
+    entries = sorted(source.rglob("*"))
+    for p in entries:
         if p.is_symlink():
             raise RuntimeError(f"Refuse to package a symbolic link: {p.relative_to(source)}")
+    files = [p for p in entries if p.is_file()]
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
         for p in files:
             rel = p.relative_to(source).as_posix()
