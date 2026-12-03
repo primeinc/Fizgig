@@ -381,9 +381,14 @@ def run(root):
                 standalone_start = len(calls)
                 prior_continuity = project()["global"]
                 page.locator("#seqGlobalOnly").click()
-                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=15000)
+                # A stale "Caption batch finished" from the prior Analyze All is
+                # NOT proof that this fresh three-request refresh completed.
+                page.wait_for_function(
+                    "() => { const bar = document.querySelector('#seqTaskProgress');"
+                    " return bar && bar.max === 3 && bar.value === 3; }", timeout=30000)
+                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=5000)
                 standalone = calls[standalone_start:]
-                assert [paths for paths, prompt in standalone] == [ordered[:7], ordered[6:14], ordered[13:20]]
+                assert [paths for paths, prompt in standalone] == [ordered[:7], ordered[6:14], ordered[13:20]], standalone
                 assert all(prompt == large_project["globalInstruction"] for paths, prompt in standalone)
                 assert len(project()["global"]) >= len(prior_continuity)
 
