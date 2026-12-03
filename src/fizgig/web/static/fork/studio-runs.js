@@ -3,7 +3,7 @@
 (() => {
   const PER_PAGE=80, state={items:[],total:0,fetching:false,requested:0,openProjects:new Set()};
   const out=path=>"/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
-  const done=j=>j.status==="done"||j.status==="failed";
+  const done=j=>["done","failed","removed"].includes(j.status);
   const video=p=>/\.mp4$/i.test(p||"");
   const button=(label,action)=>el("button",{class:"btn btn-sm",type:"button",text:label,onclick:action});
   const note=text=>el("span",{class:"field-hint",text:String(text||"")});
@@ -52,7 +52,7 @@
       }catch(e){body.append(el("p",{class:"bad",text:e.message}));inspect.disabled=false;}
     });
     body.append(inspect);
-    if(done(j))body.append(button(j.status==="failed"?"Retry as new attempt":"Rerun as new attempt",()=>rerun(j.id)));
+    if(done(j))body.append(button(j.status==="failed"?"Retry as new attempt":j.status==="removed"?"Requeue this request":"Rerun as new attempt",()=>rerun(j.id)));
     if(j.status==="waiting")body.append(note("Waiting in the existing Studio queue; manage it in Studio."));
     card.append(body);return card;
   }
@@ -145,11 +145,10 @@
     try{
       const offset=reset?0:state.items.length;
       const r=await api("/api/studio/runs?limit="+PER_PAGE+"&offset="+offset);
-      if(r.error)throw Error(r.error);
       if(!Array.isArray(r.items))throw Error("Invalid render history response.");
       state.items=reset?r.items:state.items.concat(r.items.filter(j=>!state.items.some(x=>x.id===j.id)));
       state.total=r.total||0;
-      status.textContent=state.total+" saved or queued Studio render job(s); history is separate from the training queue.";
+      status.textContent=(r.error?"Archive warning: "+r.error+". Showing surviving queue items. ":"")+state.total+" saved or queued Studio render job(s); history is separate from the training queue.";
       draw();
     }catch(e){status.textContent="Cannot load Studio render history: "+e.message;}
     finally{state.fetching=false;}

@@ -8,13 +8,13 @@ Use the normal Fizgig installation and launch procedure on the current `master` 
 
 1. Drop four ordered photographs in Timeline keystones; drop unrelated appearance guides in References instead.
 2. Set the project timeline to 124 frames, then set keystone indices to 0, 22, 57 and 123 (24 FPS). The last index is 123, not 124. Drag the timeline markers or type frame/second values. Reorder photo cards without changing the time slots.
-3. Click Analyze sequence and infer all. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Select a transition in the aligned transition track to inspect and edit its motion prompt; expand a keystone’s metadata to see observed captions and capture evidence. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
-4. Start with the standard first/last checkpoint, 640x768, a fixed seed and 6 steps. Queue pairwise clips. Each native clip length is displayed; pairwise duration can differ from the requested interval because of H3's grid. Compare individual clips in Experiment results. Click a result’s source-keystone thumbnail to pause the player inside the intended guide frame; the thumbnail is the original input, not a claim that inference matched it.
+3. Click Analyze sequence and infer all. The button skips already-completed captions, continuity and transition prompts, preserving manually edited text. Use **Replace all existing analysis** in the advanced caption-instructions fold only when deliberately regenerating those outputs, or **Refresh continuity** to update that section alone. Qwen receives ordered photos, separate global and anchor observations, and the two endpoints for every motion prompt. All prompts are editable. Select a transition in the aligned transition track to inspect and edit its motion prompt; expand a keystone’s metadata to see observed captions and capture evidence. Inspect any returned capture timestamps and the literal visual evidence; they are suggestions, not EXIF readings. Relative spacing is opt-in and requires complete, ordered evidence on every keystone. Reference images never receive time positions.
+4. Start with the standard first/last checkpoint, 640x768, a fixed seed and 6 steps. Queue pairwise clips. Each native clip length is displayed; pairwise duration can differ from the requested interval because of H3's grid. Compare individual clips in Experiment results or open **Runs & outputs → Studio & Sequence renders** for durable project/attempt history and side-by-side saved video comparison. Click a result’s source-keystone thumbnail to pause the player inside the intended guide frame; the thumbnail is the original input, not a claim that inference matched it.
 5. Switch to One multi-anchor window with the same guides and seed. Leave the override empty to compile the per-transition prompts. The linked preview updates with strategy, timing, and prompt edits; editing it turns it into a manual override. A single window has one text embedding, not independently masked temporal prompts.
 6. Switch to Multi-anchor continuation with a native 73-frame piece length. It uses Fizgig's native timed prompt grammar and selects prompts per piece. The linked preview switches to the native timed grammar automatically, or write a manual override with timed lines such as 2.375s: subject turns. Piece boundaries may not coincide with requested transitions.
 7. Save/export the project JSON, record the native Studio logs (including peak VRAM if reported), and compare visible fidelity at interior guides, prompt bleed and motion continuity. A JSON export references uploaded files on the original server; it is not a self-contained archive.
 
-The Studio queue is shared with the original Studio; each queued request records the actual model family. Captioning may require unloading an idle Studio model after confirming; save any unsaved preview first. Queue jobs are persistent, and their saved videos use the original output folder. Pause/resume is shared. Queue entries may disappear when the normal queue history is pruned; previously observed saved paths remain in the project.
+The Studio queue is shared with the original Studio; each queued request records the actual model family. Captioning may require unloading an idle Studio model after confirming; save any unsaved preview first. Queue jobs are persistent, and their saved videos use the original output folder. Pause/resume is shared. The Studio queue shows at most 30 completed/failed entries, but a separate server-side Studio render history retains completed requests, output paths and run identifiers after queue eviction. Waiting jobs removed explicitly are recorded as removed. Removing a queue line does not delete the saved media.
 
 ## Model-aware controls and generation contracts
 
@@ -52,7 +52,7 @@ Use the reference checkpoint separately when assessing mixed appearance-referenc
 ## Deliberate limits of this spike
 
 - No automatic source-time inference without human review, EXIF/OCR cleanup, optical-flow routing, scene-cut classifier or stabilization. Images use the existing upright/color-space handling and centered Studio crop.
-- No final sequence assembly, retiming, hard-anchor insertion or claimed reconstruction of unrecorded events. Pairwise outputs are independent test clips; continuation produces a native joined clip.
+- No final sequence assembly, retiming, hard-anchor insertion or claimed reconstruction of unrecorded events is implemented in this checkpoint. Pairwise outputs remain independent test clips; native multi-anchor continuation builds its own clip.
 - CPU tests verify controller behavior, request shape, API auth and worker dispatch without model weights. They cannot demonstrate GPU output quality or throughput.
 - The existing upstream signature gate and complete CPU suite run in `.github/workflows/checks.yml`. Sequence Studio's dedicated workflow runs its focused controller, native subsystem and Chromium acceptance without repeating the complete CPU suite. The `windows-upload` job in Checks separately verifies the training-folder concurrent upload and resume contracts using a Windows runner.
 
@@ -76,3 +76,60 @@ Native slot requests reject missing images and unsupported or repeated slots rat
 ### Upstream integration (9.9.2)
 
 The experimental branch integrates the 24 upstream commits from common ancestor `e0c55f45df518a9efe84987d7389e04a078dfd36` through [`e011d1f6e23567792e95c0e76c587e285f3ecf51`](https://github.com/shootthesound/Fizgig/tree/e011d1f6e23567792e95c0e76c587e285f3ecf51), including their regression tests and release documentation. The existing whole-tree callable-signature gate remains enabled. Three overlapping hunks were reconciled in preview seed display, the shared Studio reference crop path (use `is_ref`, not checkpoint mode, to distinguish mixed temporal guides), and application upload wiring. Sequence uploads remain separate from training-folder drops. Native Studio's newly expanded H3 dimension choices come through the same family layout, not a fork-specific size registry.
+
+## Post-merge workflow (WI-877)
+
+**Analysis:** The main Analyze sequence and infer all action is incremental. Existing
+non-empty captions, global continuity and transition prompts are not overwritten.
+The advanced Replace all action requires confirmation. The UI checks the native
+render plan before submitting GPU work and shows missing inputs in a readiness
+status. Oversized transition instructions now return a visible error rather than
+silently deleting material after 12,000 characters. A model response limited
+by its own token budget still needs human quality review.
+
+**Caption disclosures:** Each keystone and appearance-reference card keeps its
+individual expanded/collapsed state through input updates and redraws; the
+state is stored with the local Sequence project. The editor's project JSON
+continues to reference uploads on the originating server.
+
+**Activity and progress:** The sidebar distinguishes running training, Studio
+worker activity and Studio waiting jobs; the training/caption queue still has
+its own scheduler and control. Upload progress uses bytes actually transferred,
+caption-batch progress counts completed requests, and render progress uses
+the native worker's done/total steps when available. Without a measurable
+step count the progress bar is indeterminate. Time remaining is not invented.
+Navigating away from Studio does not implicitly pause queued renders.
+Explicit Pause/Resume controls remain in the original Studio.
+
+**Saved renders:** Queue entries live in `user_data/studio_queue.json`;
+finished, failed and explicitly removed requests are indexed separately in
+`user_data/studio_runs.json`. The historical index retains each request's
+model, parameters, job provenance and saved paths as the short queue is cleared
+or trimmed. Old records evicted *before installing this change* cannot be
+recovered from the queue index; on upgrade the surviving done/failed queue
+records are imported. Saved files themselves remain in Studio_Outputs.
+A corrupt or unwritable history file is reported and blocks destructive queue
+clearing rather than losing unarchived records.
+
+**Attempts and variants:** One Sequence project has a stable project ID. Each
+Queue inference action creates a new run ID shared by its submitted segment
+jobs. Retry/Rerun offers a chooser when several historical jobs could be
+selected; every rerun uses the exact saved native settings, gets a fresh run
+ID and records `retry_of`. It never overwrites the old file. Original and
+tweaked videos remain distinct media variants of the same job, not separate
+generation attempts. The Runs & outputs view groups projects and attempts,
+provides a per-job video selector, side-by-side comparison and optional exact
+native request inspection.
+
+**Continue is not the same as Retry:** Native Studio's Continue and Loop back
+operate on the current worker's in-memory `last_clip` and compatible engine.
+Fizgig does not yet rehydrate an arbitrary saved historical MP4 into that
+state. The history viewer therefore offers safe Retry/Rerun but does not
+mislabel it as historical video continuation. Native interactive Continue
+remains available in Studio without hiding its advanced settings.
+
+**Verification:** The Node behavioral contracts in
+`checks/sequence_studio_contract.cjs` and `checks/studio_runs_contract.cjs`,
+Python queue/history tests, browser fixture and existing CPU checks provide
+non-GPU regression coverage. A real GPU reconstruction remains a separate
+acceptance requirement.

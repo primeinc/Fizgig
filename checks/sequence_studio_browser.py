@@ -124,6 +124,12 @@ def run(root):
                 page.locator("#seqAddRefs").set_input_files(str(ref))
                 expect(page.locator("#seqRefs .seq-card")).to_have_count(1)
                 expect(page.locator("#seqEditor")).to_be_enabled()
+                # A keystone caption disclosure must keep its individual open state
+                # even while other keystones update and the page rebuilds its cards.
+                captions_first = page.locator("#seqAnchors .seq-card").first.locator("details").first
+                captions_first.locator("summary").click()
+                expect(captions_first).to_have_attribute("open", "")
+                assert not page.locator("#seqAnchors .seq-card").nth(1).locator("details").first.evaluate("(e) => e.open")
 
                 def project():
                     return page.evaluate("JSON.parse(localStorage.getItem('fizgig_sequence_v1'))")
@@ -155,6 +161,19 @@ def run(root):
                 expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=30000)
                 p = project()
                 assert len(calls) == 9, calls  # 4 anchors, 1 ref, 1 global, 3 transitions
+                first = page.locator("#seqAnchors .seq-card").first.locator("details").first
+                second = page.locator("#seqAnchors .seq-card").nth(1).locator("details").first
+                assert first.evaluate("(e) => e.open") and not second.evaluate("(e) => e.open")
+                original = first.get_by_label("Caption", exact=True).input_value()
+                first.get_by_label("Caption", exact=True).fill(original+" edited")
+                assert page.locator("#seqAnchors .seq-card").first.locator("details").first.evaluate("(e) => e.open")
+                assert not second.evaluate("(e) => e.open")
+                page.locator("#seqAnchors .seq-card").first.get_by_label("Caption", exact=True).fill(original)
+                assert project()["anchors"][0]["captionOpen"] is True
+                assert page.locator("#seqTaskProgress").evaluate("(e) => e.value===9 && e.max===9 && !e.hidden")
+                page.locator("#seqCaptionAll").click()
+                expect(page.locator("#seqStatus")).to_contain_text("already complete")
+                assert len(calls) == 9  # repeat Analyze all never overwrites manual edits
                 assert all(a["caption"] and a["time"] and a["evidence"] for a in p["anchors"])
                 assert p["refs"][0]["caption"] == "Appearance reference."
                 assert "frame" not in p["refs"][0] and not p["refs"][0]["time"]
@@ -217,6 +236,10 @@ def run(root):
                 assert _write_clip({"frames": generated, "middle": generated[n//2]},
                                    str(outputs / "browser-fixture.png"), str(fixture), 24, 32000) == str(fixture)
                 studio_queue.job_ended(items[0]["id"], True, [str(fixture)])
+                # Completed job must be queryable after trimming its transient queue entry.
+                record = studio_queue.history(item_id=items[0]["id"])["item"]
+                assert record["status"] == "done" and record["paths"] == [str(fixture)]
+                assert record["context"]["project_id"] == p["id"]
                 player = page.locator("#seqJobs video")
                 expect(player).to_have_count(1, timeout=15000)
                 page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)
@@ -243,6 +266,8 @@ def run(root):
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(4)
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
                 expect(page.locator("#seqJobs video")).to_have_count(1)
+                assert page.locator("#seqAnchors .seq-card").first.locator("details").first.evaluate("(e) => e.open")
+                assert not page.locator("#seqAnchors .seq-card").nth(1).locator("details").first.evaluate("(e) => e.open")
                 assert len(calls) == 9 and len(studio_queue.status()["items"]) == 5
                 # Real app family switch preserves the project and changes the native renderer.
                 before_switch = project()

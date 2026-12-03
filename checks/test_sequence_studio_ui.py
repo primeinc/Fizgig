@@ -21,6 +21,14 @@ def test_studio_tab_navigation_does_not_pause_a_background_queue():
     assert "You left Studio." not in show_tab
 
 
+def test_studio_saved_render_browser_contract():
+    result = subprocess.run(
+        ["node", "checks/studio_runs_contract.cjs"],
+        cwd=ROOT, text=True, capture_output=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + "\\n" + result.stderr
+    assert "Studio runs behavioral assertions passed" in result.stdout
+
+
 def test_sequence_studio_loaded_and_bound():
     static = ROOT / "src/fizgig/web/static"
     html = (static / "index.html").read_text(encoding="utf-8")

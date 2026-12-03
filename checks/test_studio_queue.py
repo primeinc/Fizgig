@@ -224,7 +224,7 @@ def test_rerun_from_history_creates_new_request_without_overwriting(q):
     assert redo["context"]["retry_of"] == item["id"]
     assert redo["context"]["project_id"] == "p1"
     assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/original.mp4"]
-    with pytest.raises(ValueError, match="finished or failed"):
+    with pytest.raises(ValueError, match="finished"):
         studio_queue.rerun(redo["id"])
 
 
@@ -238,3 +238,43 @@ def test_unreadable_history_is_never_overwritten(q):
     assert studio_queue.status()["history_error"]
     assert studio_queue.history()["error"]
     assert studio_queue.history()["items"][0]["id"] == item["id"]
+
+
+def test_removing_waiting_job_keeps_record_and_allows_requeue(q):
+    item = _job(lora="waiting-lora")
+    studio_queue.remove(item["id"])
+    assert not studio_queue.status()["items"]
+    record = studio_queue.history(item_id=item["id"])["item"]
+    assert record["status"] == "removed" and record["render"] == item["render"]
+    replacement = studio_queue.rerun(item["id"])
+    assert replacement["status"] == "waiting"
+    assert replacement["id"] != item["id"]
+    assert replacement["context"]["retry_of"] == item["id"]
+
+
+def test_corrupt_history_refuses_to_clear_or_remove_unarchived_results(q):
+    from pathlib import Path
+    item = _job(lora="finished")
+    studio_queue.job_ended(item["id"], True, ["/out/finished.mp4"])
+    history_path = Path(studio_queue.HISTORY_FILE)
+    history_path.write_text("{unreadable", encoding="utf-8")
+    with pytest.raises(ValueError, match="Could not preserve"):
+        studio_queue.clear_done()
+    with pytest.raises(ValueError, match="Could not preserve"):
+        studio_queue.remove(item["id"])
+    assert studio_queue.status()["items"][0]["id"] == item["id"]
+    assert history_path.read_text(encoding="utf-8") == "{unreadable"
+    history_path.unlink()
+    studio_queue.clear_done()
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/finished.mp4"]
+
+
+def test_history_rerun_has_independent_attempt_and_retains_original(q):
+    item = studio_queue.add({"family": "klein"}, {"state": {"seed": 3}, "extra": {}}, "run",
+                            context={"project_id": "p", "run_id": "old"})
+    studio_queue.job_ended(item["id"], True, ["/out/original.mp4"])
+    redo = studio_queue.rerun(item["id"])
+    assert redo["context"]["run_id"] != "old"
+    assert redo["context"]["retry_of"] == item["id"]
+    assert redo["render"] is not item["render"]
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/original.mp4"]

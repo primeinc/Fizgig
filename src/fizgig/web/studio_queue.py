@@ -98,8 +98,8 @@ def rerun(item_id):
         records = {r["id"]: r for r in _history_records()}
         records.update({r["id"]: r for r in _q["items"]})
         src = records.get(item_id)
-        if not src or src.get("status") not in ("done", "failed"):
-            raise ValueError("Choose a finished or failed Studio render to rerun.")
+        if not src or src.get("status") not in ("done", "failed", "removed"):
+            raise ValueError("Choose a finished, failed or removed Studio render to rerun.")
         if not isinstance(src.get("load"), dict) or not isinstance(src.get("render"), dict):
             raise ValueError("That historical render has no reusable native request.")
         load, render = copy.deepcopy(src["load"]), copy.deepcopy(src["render"])
@@ -190,12 +190,30 @@ def remove(item_id):
             return
         if it.get("status") in ("loading", "swapping", "rendering"):
             raise ValueError("That job is rendering now: Cancel stops it.")
+        # A removed waiting render is still a submitted request. Record the cancellation
+        # before removing its queue entry. Completed requests may require a retry of
+        # their previously failed archival write.
+        record = dict(it, status="removed") if it.get("status") == "waiting" else it
+        try:
+            _archive_finished(record)
+            _q["history_error"] = ""
+        except (OSError, ValueError) as exc:
+            _q["history_error"] = str(exc)
+            raise ValueError("Could not preserve the job history: "+str(exc)) from exc
         _q["items"] = [i for i in _q["items"] if i["id"] != item_id]
         _save()
 
 
 def clear_done():
     with _lock:
+        finished = [i for i in _q["items"] if i.get("status") in ("done", "failed")]
+        try:
+            for item in finished:
+                _archive_finished(item)
+            _q["history_error"] = ""
+        except (OSError, ValueError) as exc:
+            _q["history_error"] = str(exc)
+            raise ValueError("Could not preserve the job history: "+str(exc)) from exc
         _q["items"] = [i for i in _q["items"] if i.get("status") not in ("done", "failed")]
         _save()
 
@@ -249,16 +267,21 @@ def job_ended(job_id, ok, paths=None, error="", metrics=None):
                 it["metrics"] = dict(metrics)
         if _q["job"] == job_id:
             _q["job"] = ""
-        archive_ok = True
-        if it is not None:
-            try:
-                _archive_finished(it)
-                _q["history_error"] = ""
-            except (OSError, ValueError) as exc:
-                archive_ok = False
-                _q["history_error"] = str(exc)
         done = [i for i in _q["items"] if i.get("status") in ("done", "failed")]
-        if archive_ok and len(done) > DONE_KEEP:                # the oldest finished lines go
+        archive_ok = True
+        try:
+            if it is not None:
+                _archive_finished(it)
+            # An earlier archive may have failed; never evict such a record just
+            # because archiving this newer job succeeded.
+            if len(done) > DONE_KEEP:
+                for old in done[:len(done) - DONE_KEEP]:
+                    _archive_finished(old)
+            _q["history_error"] = ""
+        except (OSError, ValueError) as exc:
+            archive_ok = False
+            _q["history_error"] = str(exc)
+        if archive_ok and len(done) > DONE_KEEP:
             drop = {i["id"] for i in done[:len(done) - DONE_KEEP]}
             _q["items"] = [i for i in _q["items"] if i["id"] not in drop]
         _save()
