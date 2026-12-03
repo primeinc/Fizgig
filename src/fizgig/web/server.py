@@ -818,6 +818,9 @@ _STUDIO_DL_SETUP = []      # the setup Download tweaked writes into the picture 
 
 def _studio_post(what, b, from_queue=False):
     """Repair Studio's actions (fizgig/web/studio.py runs them in its worker)."""
+    if what == "assemble":
+        from fizgig.web import studio_assembly
+        return studio_assembly.start(b.get("ids"), b.get("variant", "tweaked"), b.get("audio", "keep"))
     if what == "download_setup":
         data = b.get("data") or {}
         if not isinstance(data, dict) or not data.get("fizgig_repair_setup"):
@@ -873,8 +876,13 @@ def _studio_post(what, b, from_queue=False):
     if what.startswith("queue/"):            # Studio's own queue (studio_queue.py)
         act = what[len("queue/"):]
         if act == "add":
-            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"))
+            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"), b.get("context"), b.get("snapshot"))
             return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
+        if act == "rerun":
+            item = studio_queue.rerun(str(b.get("id") or ""))
+            return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
+        if act == "discover":
+            return studio_queue.discover_outputs()
         if act == "remove":
             studio_queue.remove(str(b.get("id") or ""))
         elif act == "move":
@@ -4030,6 +4038,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(studio.status())
         if path == "/api/studio/queue":             # Studio's own queue
             return self.json(studio_queue.status())
+        if path == "/api/studio/runs":       # durable saved render history (independent of queue trimming)
+            try:
+                limit = int((qs.get("limit") or ["100"])[0])
+                offset = int((qs.get("offset") or ["0"])[0])
+                if not 1 <= limit <= 200 or offset < 0:
+                    raise ValueError("Invalid history page.")
+            except (TypeError, ValueError):
+                return self.json({"error": "Invalid render-history pagination."}, 400)
+            return self.json(studio_queue.history(limit=limit, offset=offset,
+                                                  project_id=(qs.get("project") or [""])[0],
+                                                  item_id=(qs.get("id") or [""])[0]))
+        if path == "/api/studio/assemble":
+            from fizgig.web import studio_assembly
+            if (qs.get("active") or ["0"])[0] == "1":
+                return self.json(studio_assembly.active())
+            return self.json(studio_assembly.status((qs.get("id") or [""])[0]))
         if path == "/api/refmod/info":              # RefMod Toolkit: its choices, the desktop's last setup, presets
             from fizgig.web import refmod_studio as rms
             fams = rms.families()

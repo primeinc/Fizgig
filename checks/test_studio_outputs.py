@@ -6,6 +6,12 @@ import subprocess
 
 import pytest
 
+from fizgig.web import studio_queue
+
+@pytest.fixture(autouse=True)
+def isolated_studio_history(monkeypatch, tmp_path):
+    monkeypatch.setattr(studio_queue, "HISTORY_FILE", str(tmp_path / "studio_runs.json"))
+
 studio = pytest.importorskip("fizgig.web.studio")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,6 +47,39 @@ def test_autosave_skips_an_unchanged_baseline(tmp_path, monkeypatch):
     names = sorted(os.listdir(out / "images"))
     assert len(names) == 3 and sum("_original_" in n for n in names) == 1
     assert studio.save_output("baseline")["already"]           # Save on it says it's there
+
+
+def test_direct_studio_saves_are_in_render_history(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    monkeypatch.setattr(studio, "outputs_dir", lambda: str(out))
+    studio._S.update(family="klein", primary="lora.safetensors", out_saved={}, shown=17,
+                     gens={17: {"seed": 8}}, baseline="", baseline_media="", tweaked_media="",
+                     tweaked=_pane(tmp_path, "direct.png", b"preview bytes"))
+    path = studio.save_output("tweaked")["path"]
+    # A separate test may have left an in-memory native queue job: assert only
+    # the saved-media archive record, not the global scheduler's total length.
+    rows = [r for r in studio_queue.history()["items"] if r["kind"] == "studio_saved"]
+    assert len(rows) == 1
+    assert rows[0]["paths"] == [path]
+    assert not studio_queue.history(item_id=rows[0]["id"])["item"].get("load")
+
+
+def test_existing_saved_media_can_be_discovered_without_altering_files(tmp_path, monkeypatch):
+    root = tmp_path / "out"
+    monkeypatch.setattr(studio, "outputs_dir", lambda: str(root))
+    old = root / "videos" / "old-tweaked.mp4"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"older user video")
+    (old.parent / "ignore.txt").write_text("not a Studio output")
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(b"outside")
+    (old.parent / "not-owned.mp4").symlink_to(outside)
+    first = studio_queue.discover_outputs()
+    assert first["imported"] == 1 and first["found"] == 1
+    assert old.read_bytes() == b"older user video"
+    assert studio_queue.history()["items"][0]["kind"] == "studio_saved"
+    assert studio_queue.discover_outputs()["imported"] == 0
+    assert outside.read_bytes() == b"outside"
 
 
 def test_nothing_moved_saves_once(tmp_path, monkeypatch):

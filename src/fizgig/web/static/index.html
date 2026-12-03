@@ -138,12 +138,18 @@
           <span class="side-run-spark" id="sideRunSpark" style="display:none"></span>
           <span class="side-run-text" id="sideRunText"></span>
         </button>
-        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="The queue - open it on Runs &amp; outputs">
-          <div class="side-queue-head"><span class="side-queue-title">Queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
+        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="Training and dataset-caption jobs waiting to start; running work is shown below.">
+          <div class="side-queue-head"><span class="side-queue-title">Training &amp; caption queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
           <div class="side-queue-list" id="sideQueueList"></div>
           <div class="side-queue-held" id="sideQueueHeld"></div>
           <button class="btn btn-sm btn-primary" id="sideQueueStart" style="display:none">Start queue</button>
           <span class="side-queue-open">Manage the queue ›</span>
+        </div>
+        <div class="side-activity" id="sideActivity" aria-live="polite">
+          <div class="side-queue-head"><span class="side-queue-title">Running &amp; Studio</span><span class="run-badge" id="sideActivityBadge">Idle</span></div>
+          <div id="sideActivityList" class="side-queue-list">No Studio work running.</div>
+          <progress id="sideActivityProgress" max="1" value="0" aria-label="Studio worker step progress" hidden></progress>
+          <button type="button" class="btn btn-sm" id="sideActivityOpen">View render history</button>
         </div>
         <div class="gpu-monitor" id="statusBar"></div>
         <a class="runpod-btn" id="sideDeploy" href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"
@@ -1210,7 +1216,7 @@
                 <button class="btn btn-sm" id="stQClear" title="Takes the finished and failed jobs off this list (their saved files stay)">Clear finished</button>
                 <span class="field-hint" id="stQSay"></span></div>
               <div id="stQList" class="stq-list"></div>
-              <div class="field-hint">Each job is saved into the Studio outputs folder (Preferences) as it finishes. Leaving Studio or starting a training run pauses the queue after the job rendering now; it never carries on by itself.</div>
+              <div class="field-hint">Each queued render saves its output in Preferences → Studio outputs. Switching Fizgig tabs does not pause the queue. Starting a training run may pause waiting Studio jobs for GPU arbitration; explicit Pause/Resume remains available.</div>
             </div>
           </div>
           <div class="section-card">
@@ -1384,9 +1390,11 @@
               <p id="seqRefHelp" class="seq-note">Reference photos do not have frame positions.</p><p class="seq-note">The VLM receives up to six reference images per transition (plus the two keystones); additional references contribute captions.</p><div id="seqRefs" class="seq-cards"></div>
             </div></div>
             <div class="section-card"><div class="card-title">Caption and infer</div><div class="card-content">
-              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
+              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqGlobalOnly">Refresh continuity</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
               <label class="seq-field"><span>Global continuity prompt</span><textarea id="seqGlobal" rows="3"></textarea></label>
               <details><summary>Editable caption instructions</summary>
+                <div class="seq-actions"><button class="btn btn-sm" type="button" id="seqReanalyzeAll">Replace all existing analysis…</button></div>
+                <p class="seq-note">Advanced: overwrites captions, transition prompts and manual changes after confirmation.</p>
                 <label class="seq-field"><span>Keystone analysis</span><textarea id="seqAnchorInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
@@ -1395,15 +1403,23 @@
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
               <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
+              <p class="seq-note" id="seqReadiness" role="status">Select a compatible model and analyze at least two keystones.</p>
+              <div id="seqAssemblyOpts" class="seq-actions" hidden>
+                <label class="checkbox-label"><input type="checkbox" id="seqAssembleFinal"> Assemble final MP4 when all pairwise transitions finish</label>
+                <label class="seq-note" for="seqAssemblyAudio">Final audio</label><select id="seqAssemblyAudio" class="w-combo"><option value="silent">Silent</option><option value="keep">Preserve audio from every clip</option></select>
+                <p class="seq-note">Individual clips are always kept for inspection and targeted retry. Assembly is a separate FFmpeg step and does not occupy the GPU.</p>
+              </div>
               <label class="seq-field"><span>Optional window / continuation prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions." aria-describedby="seqOverrideNote"></textarea></label><p id="seqOverrideNote" class="seq-note"></p>
               <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
             </div></div>
           </fieldset>
-          <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div></div>
-          <div class="section-card"><div class="card-title">Experiment results</div><div class="card-content">
-            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><span id="seqQueueStatus" class="seq-note"></span></div>
+          <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div><progress id="seqTaskProgress" aria-label="Upload or caption batch progress" max="1" value="0" hidden></progress></div>
+          <div class="section-card"><div class="card-title">Render activity</div><div class="card-content">
+            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><button class="btn btn-primary" type="button" id="seqViewRenders">Open Runs &amp; outputs</button><span id="seqQueueStatus" class="seq-note"></span></div><div class="seq-progress"><span class="seq-note" id="seqRenderStage" role="status"></span><progress id="seqRenderProgress" aria-label="Studio worker render progress" max="1" value="0" hidden></progress></div>
             <details><summary>Live shared Studio diagnostics (including worker log and VRAM when reported)</summary><pre id="seqDiagnostic"></pre></details>
-            <p class="seq-note">Results retain the prompt, guides, seed and settings. The spike does not yet enforce pixel-exact frames, retime, or assemble separate clips.</p><div id="seqJobs"></div>
+            <p class="seq-note">Queued renders continue on the server. Saved output variants, previous attempts, comparisons and optional pairwise assembly are in Runs &amp; outputs. Native worker diagnostics remain above.</p>
+            <div class="seq-recent-jobs" id="seqRecentJobs" aria-live="polite"></div>
+            <details id="seqAdvancedResults"><summary>Advanced: inspect individual jobs, conditioned guides and exact native requests</summary><div id="seqJobs"></div></details>
           </div></div>
         </section>
 
@@ -2031,7 +2047,7 @@
         <section id="tab-outputs" class="tab-panel">
           <div class="tab-banner">
             <h1>Runs &amp; outputs</h1>
-            <p>The queue, then every run you've started, newest first: how it went, its previews and
+            <p>Training and dataset-caption queues, durable Studio and Sequence render attempts, then training runs, newest first: how they went, previews and
               checkpoints, Continue to train it on from its last save, and its settings to start again with. Below, every LoRA and fine-tune saved in Fizgig's
               output folders. Download sends a file to
               the device you're using now. Very large fine-tunes come off faster another way: on a pod, through its
@@ -2039,7 +2055,7 @@
               from the folder shown.</p>
           </div>
           <div class="section-card" id="webQueueCard">
-            <div class="card-title"><span>Queue</span><span class="run-badge" id="webQueueBadge"></span></div>
+            <div class="card-title"><span>Training &amp; captions queue</span><span class="run-badge" id="webQueueBadge"></span></div>
             <div class="card-desc">Runs lined up here, in order: <b>Add to queue</b> beside Start on the Training tab
               puts one here, and so does Continue on a run below while another trains. <b>Add to queue</b> on the
               Captions tab puts an AI caption job here, to caption a folder before the run after it. Each starts when the one before
@@ -2051,6 +2067,11 @@
                 <button class="btn" id="webQueueHold">Hold</button>
                 <button class="btn" id="webQueueClear" title="Take every queued run off the queue (a run training now carries on)">Clear queue</button></div>
             </div>
+          </div>
+          <div class="section-card" id="studioRunsCard">
+            <div class="card-title"><span>Studio &amp; Sequence renders</span><div class="seq-actions"><button class="btn btn-sm" type="button" id="studioRunsDiscover" title="Index existing MP4s, PNGs and audio from Preferences → Studio outputs without changing the files">Find older saved files</button><button class="btn btn-sm" type="button" id="studioRunsReload">Reload</button></div></div>
+            <div class="card-desc">Saved render attempts, including completed work no longer shown in the Studio queue. Grouped by reconstruction project and run. Retry preserves the old result and creates a new attempt; archived videos cannot be continued from disk by the current native worker.</div>
+            <div class="card-content"><div id="studioRunsStatus" class="field-hint" role="status"></div><div id="studioRunsList" class="studio-runs-list"></div><button class="btn btn-sm" type="button" id="studioRunsMore" hidden>Load older renders</button></div>
           </div>
           <div class="section-card">
             <div class="card-title"><span>Runs</span><button class="btn btn-sm" id="runsReload">Reload</button></div>
@@ -2525,6 +2546,7 @@
   <script src="/qrcode.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/model-library.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/caption-rules.js" onerror="fizgigRetry(this)"></script>
+  <script src="/fork/studio-runs.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/sequence-studio.js" onerror="fizgigRetry(this)"></script>
   <script src="/app.js" onerror="fizgigRetry(this)"></script>
 </body>

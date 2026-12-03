@@ -14,6 +14,7 @@ async function run(source) {
       insertBefore(n,before){const i=this.children.indexOf(n);if(i>=0)this.children.splice(i,1);const at=before===null?this.children.length:this.children.indexOf(before);if(at<0)throw Error("Missing insert target");this.children.splice(at,0,n);},
       removeChild(n){const i=this.children.indexOf(n);if(i<0)throw Error("Missing removal target");this.children.splice(i,1);},
       addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
+      removeAttribute(k){delete this.attrs[k];this.indeterminate=true;},
       removeEventListener(k,fn){this.handlers[k]=(this.handlers[k]||[]).filter(f=>f!==fn);},
       setPointerCapture(){},getBoundingClientRect(){return {left:0,width:123};},
       readyState:1,duration:22/24,currentTime:0,paused:false,pause(){this.paused=true;},
@@ -28,14 +29,15 @@ async function run(source) {
   const layout={key:"minimax",name:"MiniMax H3",clip:{offset:5,step:17,fps:24,max:124,edge_multiple:32},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false,frame_slots:["first","last"],indexed_guides:true,pieces:124,size:["640","768"],dims:["640","768"],steps:6,base_steps:20,speed_strength:.75,speed_label:"Turbo",speed_available:true,cfg_fast:1,cfg_full:1};
   const vimoo={key:"vimoo",name:"Vimoo 1.0 Lite",clip:{offset:1,step:4,fps:24,max:241,edge_multiple:32},models:[],bases:[],references:{},sound:false,frame_slots:["first"],indexed_guides:false,pieces:0,size:["832","480"],dims:["480","832"],steps:12,base_steps:50,speed_strength:1,speed_label:"Distilled",speed_available:true,cfg_fast:1,cfg_full:4,negative_default:"blurry"};
   const S={family:"minimax"};
-  let failPoll=false, serial=0, holdCaption=false, releaseCaption=null;
+  let failPoll=false, serial=0, holdCaption=false, releaseCaption=null, workerProgress=null;
   const cancelledCaptions=new Set();
   const q=()=>({items:queued.map(j=>({...j})),paused:false,reason:"",waiting:"",left:queued.filter(j=>j.status==="waiting").length,job:""});
   async function api(path,body) {
     calls.push({path,body});
     if(path.startsWith("/api/studio/layout?family=")){const v=path.endsWith("minimax")?layout:path.endsWith("vimoo")?vimoo:null;return v?{key:v.key,name:v.name,kind:"video",video:v,cfg_fast:v.cfg_fast,cfg_full:v.cfg_full,negative_default:v.negative_default}:{kind:"stills"};}
-    if(path==="/api/studio/status")return {state:"idle",status:"Models unloaded",log:[]};
+    if(path==="/api/studio/status")return workerProgress?{state:"ready",rendering:true,status:"Rendering",progress:workerProgress,log:[]}:{state:"idle",status:"Models unloaded",log:[]};
     if(path==="/api/studio/queue")return q();
+    if(path.startsWith("/api/studio/runs?id="))return {item:null,error:"No archived item in test fixture."};
     if(path==="/api/captions/sequence") {
       const id="caption"+(++serial);
       const a=body.paths[0].split("/").pop();
@@ -78,6 +80,12 @@ async function run(source) {
   await $("seqAddRefs").fire("change",{target:{files:[{name:"reference.png",size:100}],value:"x"}});await idle();
   eq(project().refs.length,1,"Reference separate");check(!("frame" in project().refs[0]),"No reference time position");
   eq(uploads.length,5,"Every dropped image uploaded");
+  // Caption panels must retain individual disclosure state when another card updates.
+  const captionDetails=n=>n.children.find(c=>c.tag==="details");
+  const firstCaption=captionDetails($("seqAnchors").children[0]);
+  firstCaption.open=true;await firstCaption.fire("toggle");
+  check(project().anchors[0].captionOpen===true,"Caption open state persisted per keyframe");
+  check(!captionDetails($("seqAnchors").children[1]).open,"Other captions stay closed");
   // Drag the second marker off the latent token boundary.
   const marker=$("seqTimeline").children[1];
   await marker.fire("pointerdown",{button:0,pointerId:1,preventDefault(){}});
@@ -85,13 +93,29 @@ async function run(source) {
   eq(project().anchors[1].frame,22,"Real timeline pointer drag changes anchor");
   // Caption all, then test network interruption and recovery with the same request ID.
   await $("seqCaptionAll").click();await idle();
-  let p=project();eq(p.anchors.length,4,"Four captioned anchors");check(p.anchors.every(a=>a.caption&&a.time&&a.evidence),"Capture fields populated");
+  let p=project();eq(p.anchors.length,4,"Four captioned anchors");
+  check(captionDetails($("seqAnchors").children[0]).open&&!captionDetails($("seqAnchors").children[1]).open,
+    "Caption batch completion preserves each card's open or closed state");
+  check($("seqTaskProgress").value===$("seqTaskProgress").max&&$("seqTaskProgress").max===9,
+    "Caption progress completes at the measured nine tasks");check(p.anchors.every(a=>a.caption&&a.time&&a.evidence),"Capture fields populated");
   eq(p.refs[0].caption,"Reference appearance","Reference caption");check(!p.refs[0].time,"Reference is not timed");
   const trans=calls.filter(x=>x.path==="/api/captions/sequence"&&x.body.instruction.includes("First two images"));
   eq(trans.length,3,"Three independent VLM transition calls");
   eq(trans[0].body.paths,["/uploads/anchor0.png","/uploads/anchor1.png","/uploads/reference.png"],"Ordered pair and appearance reference");
   check(trans[0].body.instruction.includes("Consistent scene")&&trans[0].body.instruction.includes("Observed anchor0.png"),"Global and anchor context supplied");
   check(Object.values(p.prompts).every(x=>x.startsWith("Motion ")), "Transition outputs persisted");
+  const captionCalls=calls.filter(x=>x.path==="/api/captions/sequence").length;
+  await $("seqCaptionAll").click();await idle();
+  eq(calls.filter(x=>x.path==="/api/captions/sequence").length,captionCalls,
+    "Analyze sequence skips existing captions, continuity, transitions and manual edits");
+  check($("seqStatus").textContent.includes("already complete"),"Repeat analysis gives explicit no-op feedback");
+  const previousContinuity=project().global;
+  $("seqGlobal").value="very long ".repeat(1600);await $("seqGlobal").fire("input");
+  await $("seqInferAll").click();await idle();
+  check($("seqStatus").textContent.includes("12000 max"),"Oversized transition instructions reject instead of silently slicing");
+  eq(calls.filter(x=>x.path==="/api/captions/sequence").length,captionCalls,
+    "Instruction validation sends no truncated prompt to the model");
+  $("seqGlobal").value=previousContinuity;await $("seqGlobal").fire("input");
   check(!$("seqUseTimes").disabled,"Timestamp suggestion available after all anchors return evidence");
   await $("seqUseTimes").click();eq(project().anchors.map(a=>a.frame),[0,21,42,63],"Explicit relative capture spacing");
   failPoll=true;await $("seqCaptionAnchors").click();await idle();
@@ -103,14 +127,24 @@ async function run(source) {
   // Test planner and the real Queue inference button.
   p=project();const pp=C.pairs(p);
   eq(C.plan(p,layout).map(j=>j.frames),[22,22,22],"Pairwise native lengths");
+  check(project().assembleFinal===false,"Automatic final assembly starts as an explicit user opt-in");
+  $("seqAssembleFinal").checked=true;await $("seqAssembleFinal").fire("change");
+  $("seqAssemblyAudio").value="silent";await $("seqAssemblyAudio").fire("change");
+  check(project().assembleFinal&&project().assemblyAudio==="silent","Explicit assembly and sound preferences persist");
   await $("seqRender").click();await idle();
   let payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   eq(payloads.length,3,"Render button submits each pair");
+  check(payloads.every(x=>x.context&&x.context.project_id===project().id&&x.context.run_id===payloads[0].context.run_id),
+    "Every pairwise segment is linked to one durable project and attempt");
+  check(payloads[0].context.strategy==="pairwise","Exact rendering strategy retained in history context");
+  check(payloads.every(x=>x.context.auto_assemble==="1"&&x.context.assembly_audio==="silent"),
+    "Opted-in pairwise attempt carries server-side auto-assembly intent on every segment");
   eq(payloads[0].render.extra.keyframes,[{slot:"first",path:"/uploads/anchor0.png"},{slot:"last",path:"/uploads/anchor1.png"}],"Actual pair payload uses native slots");
   check(payloads[0].render.state.prompt.includes("Motion anchor0.png to anchor1.png"),"Pair-specific motion prompt forwarded");
   $("seqMode").value="window";await $("seqMode").fire("change");await $("seqRender").click();await idle();
   payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   eq(payloads.at(-1).render.extra.keyframes.map(x=>x.frame_index),[0,21,42,63],"Actual four-anchor window payload");
+  check(!payloads.at(-1).context.auto_assemble,"Non-pairwise strategy never triggers pairwise auto assembly");
   $("seqMode").value="continuation";await $("seqMode").fire("change");await $("seqCompose").click();
   check(project().override.includes("0.875s:"),"Continuation override uses native timed-prompt syntax");
   await $("seqRender").click();await idle();
@@ -134,17 +168,24 @@ async function run(source) {
   const invalid={...p,anchors:p.anchors.map((a,i)=>i===1?{...a,time:""}:a)};check(C.suggest(invalid)===null,"Missing keystone timestamp disables suggestion");
   C.reorder(p,0,1);eq(p.anchors[0].name,"anchor1.png","Reorder preserves timeline slots");
   eq(p.anchors[0].frame,0,"Reordered anchor occupies prior slot");
-  queued[0].status="done";queued[0].paths=["/out/clip.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  queued[0].status="done";queued[0].paths=["/out/base.mp4","/out/tweaked.mp4"];queued[0].metrics={render_seconds:10.5,peak_allocated_gib:8.25,peak_reserved_gib:9.5};await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
   eq(project().jobs[0].status,"done","Queue status reconciled");
   function walk(n){return [n,...n.children.filter(c=>c&&typeof c==="object"&&c.children).flatMap(walk)];}
-  check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("clip.mp4")),"Saved clip preview uses native output endpoint");
+  check(walk($("seqJobs")).some(n=>n.tag==="video"&&n.attrs.src.includes("base.mp4")),"Saved clip preview uses native output endpoint");
   eq(project().jobs[0].metrics,queued[0].metrics,"Per-job native metrics persisted");
   check(walk($("seqJobs")).some(n=>n.textContent.includes("Peak allocated 8.25 GiB")),"Job-specific VRAM shown");
-  const video=walk($("seqJobs")).find(n=>n.tag==="video");
+  const outputNodes=walk($("seqJobs"));
+  eq(outputNodes.filter(n=>n.tag==="video").length,2,"Both distinct render variants are preserved");
+  eq(outputNodes.filter(n=>n.attrs.class==="seq-guide-strip").length,1,
+    "Conditioning guide strip appears once despite two MP4 outputs");
+  const video=outputNodes.find(n=>n.tag==="video");
   const inspect=walk($("seqJobs")).find(n=>n.attrs["aria-label"]==="Inspect guide 2 at frame 21");
   check(!!inspect,"Source guide inspection is rendered for completed result");
   await inspect.click();check(video.paused&&Math.abs(video.currentTime-21.5/24)<1e-8,"Guide control pauses and seeks inside the intended frame");
-  queued[1].status="rendering";await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  queued[1].status="rendering";workerProgress=[3,6];await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
+  check($("seqRenderProgress").max===6&&$("seqRenderProgress").value===3&&!$("seqRenderProgress").hidden,
+    "Measured Studio worker steps drive determinate Sequence render progress");
+  workerProgress=null;
   check(walk($("seqJobs")).includes(video),"Other job status must not replace an existing video node");
   const intent=project(), stable=x=>JSON.stringify([x.frames,x.anchors,x.refs,x.prompts,x.global,x.jobs]);
   const initialJobs=queued.length;

@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ def run(root):
     os.environ["FIZGIG_USER_DATA"] = str(root / "user")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    from fizgig.web import server, captions, studio_queue
+    from fizgig.web import server, captions, studio_queue, studio_assembly
     from fizgig.scripts.studio_worker import _write_clip
     from fizgig.sequence import result_path, write_result
 
@@ -124,6 +125,12 @@ def run(root):
                 page.locator("#seqAddRefs").set_input_files(str(ref))
                 expect(page.locator("#seqRefs .seq-card")).to_have_count(1)
                 expect(page.locator("#seqEditor")).to_be_enabled()
+                # A keystone caption disclosure must keep its individual open state
+                # even while other keystones update and the page rebuilds its cards.
+                captions_first = page.locator("#seqAnchors .seq-card").first.locator("details").first
+                captions_first.locator("summary").click()
+                expect(captions_first).to_have_attribute("open", "")
+                assert not page.locator("#seqAnchors .seq-card").nth(1).locator("details").first.evaluate("(e) => e.open")
 
                 def project():
                     return page.evaluate("JSON.parse(localStorage.getItem('fizgig_sequence_v1'))")
@@ -155,6 +162,19 @@ def run(root):
                 expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=30000)
                 p = project()
                 assert len(calls) == 9, calls  # 4 anchors, 1 ref, 1 global, 3 transitions
+                first = page.locator("#seqAnchors .seq-card").first.locator("details").first
+                second = page.locator("#seqAnchors .seq-card").nth(1).locator("details").first
+                assert first.evaluate("(e) => e.open") and not second.evaluate("(e) => e.open")
+                original = first.get_by_label("Caption", exact=True).input_value()
+                first.get_by_label("Caption", exact=True).fill(original+" edited")
+                assert page.locator("#seqAnchors .seq-card").first.locator("details").first.evaluate("(e) => e.open")
+                assert not second.evaluate("(e) => e.open")
+                page.locator("#seqAnchors .seq-card").first.get_by_label("Caption", exact=True).fill(original)
+                assert project()["anchors"][0]["captionOpen"] is True
+                assert page.locator("#seqTaskProgress").evaluate("(e) => e.value===9 && e.max===9 && !e.hidden")
+                page.locator("#seqCaptionAll").click()
+                expect(page.locator("#seqStatus")).to_contain_text("already complete")
+                assert len(calls) == 9  # repeat Analyze all never overwrites manual edits
                 assert all(a["caption"] and a["time"] and a["evidence"] for a in p["anchors"])
                 assert p["refs"][0]["caption"] == "Appearance reference."
                 assert "frame" not in p["refs"][0] and not p["refs"][0]["time"]
@@ -175,7 +195,12 @@ def run(root):
                     field = page.locator("#seqAnchors .seq-card").nth(index).get_by_label("Frame", exact=True)
                     field.fill(str(value))
                     field.press("Tab")
-                # Use real queue persistence, but no runner/worker. Check the exact payloads.
+                # Opt in through the real editor controls; native queue and FFmpeg
+                # must handle final assembly after the last segment completes.
+                page.locator("#seqAssembleFinal").check()
+                page.locator("#seqAssemblyAudio").select_option("silent")
+                assert project()["assembleFinal"] and project()["assemblyAudio"] == "silent"
+                # Use real queue persistence, but no GPU runner/worker. Check the exact payloads.
                 page.locator("#seqRender").click()
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(3)
                 expect(page.locator("#seqEditor")).to_be_enabled()
@@ -196,6 +221,8 @@ def run(root):
                     items = list(studio_queue._q["items"])
                 assert len(items) == 5
                 for item, pair in zip(items[:3], ((0, 1), (1, 2), (2, 3))):
+                    assert item["context"]["auto_assemble"] == "1"
+                    assert item["context"]["assembly_audio"] == "silent"
                     x = item["render"]["extra"]
                     assert [k["path"] for k in x["keyframes"]] == [p["anchors"][i]["path"] for i in pair]
                     assert [k["slot"] for k in x["keyframes"]] == ["first", "last"]
@@ -217,6 +244,11 @@ def run(root):
                 assert _write_clip({"frames": generated, "middle": generated[n//2]},
                                    str(outputs / "browser-fixture.png"), str(fixture), 24, 32000) == str(fixture)
                 studio_queue.job_ended(items[0]["id"], True, [str(fixture)])
+                # Completed job must be queryable after trimming its transient queue entry.
+                record = studio_queue.history(item_id=items[0]["id"])["item"]
+                assert record["status"] == "done" and record["paths"] == [str(fixture)]
+                assert record["context"]["project_id"] == p["id"]
+                page.locator("#seqAdvancedResults").evaluate("(e) => {e.open=true;}")
                 player = page.locator("#seqJobs video")
                 expect(player).to_have_count(1, timeout=15000)
                 page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)
@@ -243,6 +275,8 @@ def run(root):
                 expect(page.locator("#seqAnchors .seq-card")).to_have_count(4)
                 expect(page.locator("#seqJobs .seq-card")).to_have_count(5)
                 expect(page.locator("#seqJobs video")).to_have_count(1)
+                assert page.locator("#seqAnchors .seq-card").first.locator("details").first.evaluate("(e) => e.open")
+                assert not page.locator("#seqAnchors .seq-card").nth(1).locator("details").first.evaluate("(e) => e.open")
                 assert len(calls) == 9 and len(studio_queue.status()["items"]) == 5
                 # Real app family switch preserves the project and changes the native renderer.
                 before_switch = project()
@@ -269,6 +303,9 @@ def run(root):
                     target.mkdir(parents=True, exist_ok=True)
                     page.locator("#seqTimeline").scroll_into_view_if_needed()
                     page.screenshot(path=str(target / "sequence-editor-fixture.png"))
+                    # Detailed results are intentionally collapsed in the new activity UI.
+                    # Open the advanced inspection fold before testing its guide controls.
+                    page.locator("#seqAdvancedResults").evaluate("(e) => { e.open=true; }")
                     player.scroll_into_view_if_needed()
                     page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
                     page.wait_for_function("document.querySelector(\u0027#seqJobs video\u0027).readyState >= 2 && !document.querySelector(\u0027#seqJobs video\u0027).seeking")
@@ -347,6 +384,60 @@ def run(root):
                 assert len(studio_queue.status()["items"]) == 5  # analysis does not queue generation
                 assert all(Path(a["path"]).read_bytes() == originals[large / a["name"]]
                            for a in large_project["anchors"])
+                # Exercise optional pairwise assembly on real MP4 bytes, not a fake
+                # subprocess. The only synthetic component is the source footage.
+                segments = []
+                for i, item in enumerate(items[:3]):
+                    clip = outputs / f"browser_tweaked_seed{i}.mp4"
+                    shutil.copyfile(fixture, clip)
+                    studio_queue.job_ended(item["id"], True, [str(clip)])
+                    segments.append(item["id"])
+                # Auto-assembly must begin on the server without another browser
+                # action, then emit a real, decodable MP4 and durable run record.
+                auto_id, auto = "", None
+                for _ in range(300):
+                    live = studio_assembly.active().get("task")
+                    if live:
+                        auto_id = live["id"]
+                    if not auto_id:
+                        records = studio_queue.history(project_id=items[0]["context"]["project_id"])["items"]
+                        prior = next((x for x in records if x.get("kind") == "assembly"), None)
+                        if prior:
+                            auto_id = prior["id"]
+                    if auto_id:
+                        auto = studio_assembly.status(auto_id)["task"]
+                        if auto and auto["status"] in ("done", "failed"):
+                            break
+                    time.sleep(.1)
+                assert auto and auto["status"] == "done", auto
+                assert auto["progress_frames"] > 0, auto
+                assert Path(auto["output"]).is_file()
+                for _ in range(100):
+                    if studio_queue.history(item_id=auto_id)["item"]:
+                        break
+                    time.sleep(.1)
+                assert studio_queue.history(item_id=auto_id)["item"]["kind"] == "assembly"
+                # Manual assembly stays available for explicit alternate exports.
+                assembled = studio_assembly.start(segments, variant="tweaked", audio="silent")["task"]
+                for _ in range(300):
+                    assembled = studio_assembly.status(assembled["id"])["task"]
+                    if assembled["status"] in ("done", "failed"):
+                        break
+                    time.sleep(.1)
+                assert assembled["status"] == "done", assembled
+                assert assembled["progress_frames"] > 0, assembled
+                final = Path(assembled["output"])
+                assert final.is_file() and final.stat().st_size > 1024
+                assert all(Path(a).is_file() for a in (outputs / f"browser_tweaked_seed{i}.mp4" for i in range(3)))
+                history = studio_queue.history(item_id=assembled["id"])["item"]
+                assert history["kind"] == "assembly" and history["paths"] == [str(final)]
+                assert history["source_ids"] == segments
+                # Native Runs & outputs UI must expose the saved file after
+                # assembly, independently of ephemeral progress/task state.
+                outputs_tab = page.locator('[data-tab="outputs"]')
+                outputs_tab.evaluate("(e) => { e.closest('details').open=true; }")
+                outputs_tab.click()
+                expect(page.locator("#studioRunsList")).to_contain_text("Assembled pairwise", timeout=15000)
                 assert not errors, errors
                 browser.close()
         finally:

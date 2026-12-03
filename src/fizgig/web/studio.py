@@ -345,6 +345,16 @@ def save_output(which, setup=None):
         shutil.copyfile(src, out)
     with _lock:
         _S["out_saved"][key] = out
+    if not info.get("job"):
+        # Direct Studio previews saved by the user or by Save every render
+        # belong in output history, too. Never replace or delete the media if
+        # its index is unavailable.
+        try:
+            from fizgig.web import studio_queue
+            studio_queue.record_saved_output(out, which, model, lora, setup)
+        except (OSError, ValueError, TypeError) as exc:
+            with _lock:
+                _S["out_said"] = {"error": "Saved "+out+" but could not add it to Runs & outputs: "+str(exc)}
     return {"ok": True, "path": out}
 
 

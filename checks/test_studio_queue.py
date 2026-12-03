@@ -11,6 +11,7 @@ from fizgig.web import studio, studio_queue  # noqa: E402
 @pytest.fixture
 def q(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "studio_queue.json"))
+    monkeypatch.setattr(studio_queue, "HISTORY_FILE", str(tmp_path / "studio_runs.json"))
     studio_queue._q.update(items=[], paused=False, reason="", waiting="", job="", loaded=True)
     world = {"state": "idle", "rendering": False, "key": None, "loads": [], "renders": [], "busy": ""}
 
@@ -191,3 +192,185 @@ def test_studio_starts_nothing_while_a_run_waits(monkeypatch):
     with pytest.raises(ValueError):
         server._studio_post("render", {"state": {}})
     assert "training run" in server._studio_queue_busy()
+
+
+def test_sequence_snapshot_survives_history_clear_and_rerun(q):
+    snapshot = {"version": 1, "id": "p", "name": "Original", "anchors": [], "refs": [], "jobs": []}
+    item = studio_queue.add({"family": "minimax"}, {"state": {"seed": 3}, "extra": {}},
+                            "saved Sequence", context={"project_id": "p", "run_id": "a"},
+                            snapshot=snapshot)
+    snapshot["name"] = "Modified after submission"
+    assert item["snapshot"]["name"] == "Original"
+    studio_queue.job_ended(item["id"], True, ["/out/one.mp4"])
+    studio_queue.clear_done()
+    old = studio_queue.history(item_id=item["id"])["item"]
+    assert old["snapshot"]["name"] == "Original"
+    assert studio_queue.history()["items"][0]["has_snapshot"] is True
+    redo = studio_queue.rerun(item["id"])
+    assert redo["snapshot"]["name"] == "Original"
+    with pytest.raises(ValueError, match="does not match"):
+        studio_queue.add({"family": "minimax"}, {"state": {}}, "bad",
+                         context={"project_id": "p"}, snapshot={**snapshot, "id": "other"})
+
+
+def test_unwritable_queue_refuses_remove_clear_and_reorder(q, monkeypatch, tmp_path):
+    a = _job("a")
+    b = _job("b")
+    c = _job("c")
+    studio_queue.job_ended(a["id"], True, ["/out/done.mp4"])
+    before = [i["id"] for i in studio_queue.status()["items"]]
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "missing" / "studio_queue.json"))
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.remove(b["id"])
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.clear_done()
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.move(c["id"], -1)
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    assert studio_queue.status()["persistence_error"]
+
+
+def test_unwritable_queue_refuses_to_admit_job(q, monkeypatch, tmp_path):
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "missing" / "studio_queue.json"))
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        _job("unwritable")
+    assert not studio_queue.status()["items"]
+    assert studio_queue.status()["persistence_error"]
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "studio_queue_restored.json"))
+    added = _job("writable")
+    assert studio_queue.status()["items"][0]["id"] == added["id"]
+    assert not studio_queue.status()["persistence_error"]
+
+
+def test_waiting_queue_source_preview_is_bounded_and_sanitized(q):
+    data={"state":{"prompt":"private long prompt"}, "extra":{"keyframes":[
+        {"slot":"first","path":"/uploads/a.png"},
+        {"slot":"last","path":"/uploads/b.png"},
+        {"slot":"ref1","path":"/uploads/c.png"}]}}
+    studio_queue.add({"family":"minimax"}, data, "reconstruction")
+    item=studio_queue.status()["items"][0]
+    assert item["preview"]==[{"slot":"first","path":"/uploads/a.png"},
+                             {"slot":"last","path":"/uploads/b.png"}]
+    assert "render" not in item and "private long prompt" not in str(item)
+
+
+def test_completed_render_history_survives_queue_eviction_and_clear(q):
+    count = studio_queue.DONE_KEEP + 4
+    ids = []
+    for i in range(count):
+        item = _job(lora=f"lora-{i}")
+        ids.append(item["id"])
+        studio_queue.job_ended(item["id"], True, [f"/out/{i}.mp4"])
+    assert len(studio_queue.status()["items"]) == studio_queue.DONE_KEEP
+    records = studio_queue.history(limit=200)
+    assert not records["error"] and records["total"] == count
+    assert {r["id"] for r in records["items"]} == set(ids)
+    assert studio_queue.history(item_id=ids[0])["item"]["paths"] == ["/out/0.mp4"]
+    studio_queue.clear_done()
+    assert not studio_queue.status()["items"]
+    assert studio_queue.history(limit=200)["total"] == count
+
+
+def test_rerun_from_history_creates_new_request_without_overwriting(q):
+    item = studio_queue.add({"family": "klein", "primary": "lora"},
+                            {"state": {"seed": 99}, "extra": {}}, "seed-99",
+                            context={"project_id": "p1", "run_id": "r1", "strategy": "pairwise"})
+    studio_queue.job_ended(item["id"], True, ["/out/original.mp4"])
+    studio_queue.clear_done()
+    redo = studio_queue.rerun(item["id"])
+    assert redo["id"] != item["id"]
+    assert redo["status"] == "waiting" and not redo["paths"]
+    assert redo["render"] == item["render"] and redo["load"] == item["load"]
+    assert redo["context"]["retry_of"] == item["id"]
+    assert redo["context"]["project_id"] == "p1"
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/original.mp4"]
+    with pytest.raises(ValueError, match="finished"):
+        studio_queue.rerun(redo["id"])
+
+
+def test_unreadable_history_is_never_overwritten(q):
+    from pathlib import Path
+    path = Path(studio_queue.HISTORY_FILE)
+    path.write_text("{corrupted", encoding="utf-8")
+    item = _job()
+    studio_queue.job_ended(item["id"], False, error="simulation")
+    assert path.read_text(encoding="utf-8") == "{corrupted"
+    assert studio_queue.status()["history_error"]
+    assert studio_queue.history()["error"]
+    assert studio_queue.history()["items"][0]["id"] == item["id"]
+
+
+def test_removing_waiting_job_keeps_record_and_allows_requeue(q):
+    item = _job(lora="waiting-lora")
+    studio_queue.remove(item["id"])
+    assert not studio_queue.status()["items"]
+    record = studio_queue.history(item_id=item["id"])["item"]
+    assert record["status"] == "removed" and record["render"] == item["render"]
+    replacement = studio_queue.rerun(item["id"])
+    assert replacement["status"] == "waiting"
+    assert replacement["id"] != item["id"]
+    assert replacement["context"]["retry_of"] == item["id"]
+
+
+def test_corrupt_history_refuses_to_clear_or_remove_unarchived_results(q):
+    from pathlib import Path
+    item = _job(lora="finished")
+    studio_queue.job_ended(item["id"], True, ["/out/finished.mp4"])
+    history_path = Path(studio_queue.HISTORY_FILE)
+    history_path.write_text("{unreadable", encoding="utf-8")
+    with pytest.raises(ValueError, match="Could not preserve"):
+        studio_queue.clear_done()
+    with pytest.raises(ValueError, match="Could not preserve"):
+        studio_queue.remove(item["id"])
+    assert studio_queue.status()["items"][0]["id"] == item["id"]
+    assert history_path.read_text(encoding="utf-8") == "{unreadable"
+    history_path.unlink()
+    studio_queue.clear_done()
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/finished.mp4"]
+
+
+def test_completed_pairwise_run_offers_auto_assembly_only_when_opted_in(q, monkeypatch):
+    from fizgig.web import studio_assembly
+    calls = []
+    monkeypatch.setattr(studio_assembly, "auto_start", lambda ctx: calls.append(ctx.copy()))
+    context = {"project_id": "p", "run_id": "r", "strategy": "pairwise",
+               "auto_assemble": "1", "assembly_audio": "silent",
+               "segment_count": "2"}
+    a = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}, "extra": {}},
+                         "A", context={**context, "segment_index": "0"})
+    studio_queue.job_ended(a["id"], True, ["/out/a.mp4"])
+    assert len(calls) == 1 and calls[0]["run_id"] == "r"
+    b = studio_queue.add({"family": "minimax"}, {"state": {"seed": 2}, "extra": {}},
+                         "B", context={**context, "segment_index": "1"})
+    studio_queue.job_ended(b["id"], True, ["/out/b.mp4"])
+    assert len(calls) == 2
+    c = studio_queue.add({"family": "minimax"}, {"state": {"seed": 3}, "extra": {}}, "C")
+    studio_queue.job_ended(c["id"], True, ["/out/c.mp4"])
+    assert len(calls) == 2
+
+
+def test_failed_pairwise_retry_replaces_segment_in_original_attempt(q):
+    a = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}, "extra": {}},
+                         "A to B", context={"project_id": "p", "run_id": "r",
+                         "strategy": "pairwise", "segment": "A to B",
+                         "segment_index": "0", "segment_count": "2"})
+    studio_queue.job_ended(a["id"], False, error="out of memory")
+    redo = studio_queue.rerun(a["id"])
+    assert redo["id"] != a["id"]
+    assert redo["context"]["run_id"] == "r"
+    assert redo["context"]["segment_index"] == "0"
+    assert redo["context"]["retry_of"] == a["id"]
+    assert studio_queue.history(item_id=a["id"])["item"]["status"] == "failed"
+
+
+def test_history_rerun_has_independent_attempt_and_retains_original(q):
+    item = studio_queue.add({"family": "klein"}, {"state": {"seed": 3}, "extra": {}}, "run",
+                            context={"project_id": "p", "run_id": "old"})
+    studio_queue.job_ended(item["id"], True, ["/out/original.mp4"])
+    redo = studio_queue.rerun(item["id"])
+    assert redo["context"]["run_id"] != "old"
+    assert redo["context"]["retry_of"] == item["id"]
+    assert redo["render"] is not item["render"]
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/original.mp4"]
