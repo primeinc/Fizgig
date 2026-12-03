@@ -12,7 +12,9 @@ elsewhere cannot drive it.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import datetime
+import errno
 import hashlib
 import hmac
 import json
@@ -3158,6 +3160,24 @@ def _upload_part_lock(part):
         return _upload_part_locks.setdefault(part, threading.Lock())
 
 
+def _cleanup_completed_training_parts(dest, name):
+    """Best-effort stale upload cleanup once the destination is complete."""
+    if not os.path.isfile(os.path.join(dest, name)):
+        return
+    prefix = f".{name}."
+    try:
+        with os.scandir(dest) as entries:
+            for entry in entries:
+                if (entry.name.startswith(prefix) and entry.name.endswith(".part")
+                        and re.fullmatch(r"[A-Za-z0-9_-]{12,80}", entry.name[len(prefix):-5])):
+                    try:
+                        os.unlink(entry.path)
+                    except OSError:
+                        pass  # an active writer or denied cleanup must not change publication
+    except OSError:
+        pass
+
+
 def upload_status(folder, name, single, size, mtime=None, into="", upload_id=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
@@ -3165,6 +3185,8 @@ def upload_status(folder, name, single, size, mtime=None, into="", upload_id="")
     name, ext, dest, tmp = _upload_target(folder, name, single, into)
     tmp = _training_upload_part(tmp, into, upload_id)
     final = os.path.join(dest, name)
+    if into:
+        _cleanup_completed_training_parts(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
         return {"have": size, "done": True, "path": final, "folder": dest if into else _upload_top(dest, single)}
@@ -3182,6 +3204,7 @@ def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=N
     with _upload_part_lock(tmp):
         final = os.path.join(dest, name)
         if into and os.path.exists(final):
+            _cleanup_completed_training_parts(dest, name)
             raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
         have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
         if offset != (0 if offset == 0 else have):
@@ -3233,6 +3256,36 @@ def _save_upload(folder, name, rfile, length, single=False) -> dict:
     return _finish_upload(name, ext, dest, tmp, single)
 
 
+def _publish_upload_no_replace(tmp, final):
+    """Publish a complete file atomically without replacing one that already exists."""
+    if os.name == "nt":
+        # Windows' rename refuses to replace an existing destination, including on exFAT.
+        os.rename(tmp, final)
+        return
+    if sys.platform.startswith("linux"):
+        # renameat2 RENAME_NOREPLACE also handles filesystems without hard links.
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = getattr(libc, "renameat2", None)
+        if fn is not None:
+            fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            fn.restype = ctypes.c_int
+            if fn(-100, os.fsencode(tmp), -100, os.fsencode(final), 1) == 0:
+                return
+            err = ctypes.get_errno()
+            if err not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+                raise OSError(err, os.strerror(err), final)
+    try:
+        os.link(tmp, final)  # atomic fallback where links are supported
+    except OSError as exc:
+        if exc.errno in (errno.EOPNOTSUPP, errno.ENOSYS, errno.EPERM):
+            raise ValueError("This training filesystem cannot safely publish files without replacement.") from exc
+        raise
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass  # the complete published inode is authoritative; cleanup is best effort
+
+
 def _finish_upload(name, ext, dest, tmp, single, into=False):
     """The arrived file put in place: a zip unpacked (what it held), anything else renamed from its .part."""
     saved, skipped, replaced, badname = [], [], [], []
@@ -3277,14 +3330,14 @@ def _finish_upload(name, ext, dest, tmp, single, into=False):
             # Link fails atomically if the destination already exists. The part lives in the
             # same directory, so both names refer to the completed bytes until unlink.
             try:
-                os.link(tmp, final)
+                _publish_upload_no_replace(tmp, final)
+                _cleanup_completed_training_parts(dest, name)
             except FileExistsError:
-                os.remove(tmp)
+                try:
+                    os.remove(tmp)
+                except FileNotFoundError:
+                    pass
                 raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass  # the published inode is complete; stale part cleanup is best effort
         else:
             if os.path.exists(final):
                 replaced.append(name)
