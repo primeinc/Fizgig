@@ -4,7 +4,6 @@ Use a fresh anonymous git clone at a pinned commit. Never archive an Actions
 checkout whose local Git configuration may contain the workflow auth header.
 """
 import hashlib
-import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
@@ -39,6 +38,9 @@ def build(source, destination):
             raise RuntimeError(f"Required installer file is missing: {rel}")
     destination.parent.mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in source.rglob("*") if p.is_file())
+    for p in files:
+        if p.is_symlink():
+            raise RuntimeError(f"Refuse to package a symbolic link: {p.relative_to(source)}")
     with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED, compresslevel=6, allowZip64=True) as z:
         for p in files:
             rel = p.relative_to(source).as_posix()
@@ -64,7 +66,8 @@ def build(source, destination):
                 raise RuntimeError("Extracted Git commit differs from input.")
             if run("git", "remote", "get-url", "origin", cwd=checkout) != ORIGIN:
                 raise RuntimeError("Extracted installer cannot update from maintained fork.")
-    sha256 = hashlib.file_digest(destination.open("rb"), "sha256").hexdigest()
+    with destination.open("rb") as stream:
+        sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"VERIFIED Windows install bundle: {destination.name} SHA256={sha256} files={len(members)}")
 
 

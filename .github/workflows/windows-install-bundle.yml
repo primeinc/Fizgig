@@ -5,14 +5,11 @@ on:
     branches:
       - master
       - 'fix/sequence-closure-*'
-    paths:
-      - '.github/workflows/windows-install-bundle.yml'
-      - 'packaging/**'
-      - 'install_fizgig.bat'
-      - 'install_fizgig.py'
-      - 'README.md'
-      - 'docs/INSTALL.md'
   workflow_dispatch:
+
+concurrency:
+  group: fizgig-windows-install-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
