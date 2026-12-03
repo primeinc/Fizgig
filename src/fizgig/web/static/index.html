@@ -138,8 +138,8 @@
           <span class="side-run-spark" id="sideRunSpark" style="display:none"></span>
           <span class="side-run-text" id="sideRunText"></span>
         </button>
-        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="The queue - open it on Runs &amp; outputs">
-          <div class="side-queue-head"><span class="side-queue-title">Queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
+        <div class="side-queue" id="sideQueue" role="button" tabindex="0" title="Training and dataset-caption jobs waiting to start; running work is shown below.">
+          <div class="side-queue-head"><span class="side-queue-title">Training &amp; caption queue</span><span class="run-badge" id="sideQueueBadge"></span></div>
           <div class="side-queue-list" id="sideQueueList"></div>
           <div class="side-queue-held" id="sideQueueHeld"></div>
           <button class="btn btn-sm btn-primary" id="sideQueueStart" style="display:none">Start queue</button>
@@ -1409,10 +1409,12 @@
             </div></div>
           </fieldset>
           <div class="seq-sticky"><div class="seq-actions"><button type="button" class="btn" id="seqCancel" hidden>Cancel caption batch</button><span id="seqStatus" role="status">Ready.</span></div><progress id="seqTaskProgress" aria-label="Upload or caption batch progress" max="1" value="0" hidden></progress></div>
-          <div class="section-card"><div class="card-title">Experiment results</div><div class="card-content">
-            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><span id="seqQueueStatus" class="seq-note"></span></div><div class="seq-progress"><span class="seq-note" id="seqRenderStage" role="status"></span><progress id="seqRenderProgress" aria-label="Studio worker render progress" max="1" value="0" hidden></progress></div>
+          <div class="section-card"><div class="card-title">Render activity</div><div class="card-content">
+            <div class="seq-actions"><button class="btn" type="button" id="seqPause">Pause Studio queue</button><button class="btn" type="button" id="seqResume">Resume Studio queue</button><button class="btn" type="button" id="seqNativeStudio">Open native Studio / cancel active render</button><button class="btn btn-primary" type="button" id="seqViewRenders">Open Runs &amp; outputs</button><span id="seqQueueStatus" class="seq-note"></span></div><div class="seq-progress"><span class="seq-note" id="seqRenderStage" role="status"></span><progress id="seqRenderProgress" aria-label="Studio worker render progress" max="1" value="0" hidden></progress></div>
             <details><summary>Live shared Studio diagnostics (including worker log and VRAM when reported)</summary><pre id="seqDiagnostic"></pre></details>
-            <p class="seq-note">Results retain the prompt, guides, seed and settings. The spike does not yet enforce pixel-exact frames, retime, or assemble separate clips.</p><div id="seqJobs"></div>
+            <p class="seq-note">Queued renders continue on the server. Saved output variants, previous attempts, comparisons and optional pairwise assembly are in Runs &amp; outputs. Native worker diagnostics remain above.</p>
+            <div class="seq-recent-jobs" id="seqRecentJobs" aria-live="polite"></div>
+            <details id="seqAdvancedResults"><summary>Advanced: inspect individual jobs, conditioned guides and exact native requests</summary><div id="seqJobs"></div></details>
           </div></div>
         </section>
 
@@ -2048,7 +2050,7 @@
               from the folder shown.</p>
           </div>
           <div class="section-card" id="webQueueCard">
-            <div class="card-title"><span>Queue</span><span class="run-badge" id="webQueueBadge"></span></div>
+            <div class="card-title"><span>Training &amp; captions queue</span><span class="run-badge" id="webQueueBadge"></span></div>
             <div class="card-desc">Runs lined up here, in order: <b>Add to queue</b> beside Start on the Training tab
               puts one here, and so does Continue on a run below while another trains. <b>Add to queue</b> on the
               Captions tab puts an AI caption job here, to caption a folder before the run after it. Each starts when the one before

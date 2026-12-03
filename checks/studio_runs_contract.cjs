@@ -1,7 +1,7 @@
 /* Run the saved Studio/Sequence UI against native API and browser doubles. */
 const assert=require("node:assert/strict"),fs=require("node:fs");
 async function run(source){
-  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6],assemblyArgs=null;
+  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6],assemblyArgs=null,caption={state:"idle"};
   const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
   const jobs=[
     {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
@@ -52,6 +52,7 @@ async function run(source){
     if(path==="/api/studio/queue")return {items:[{id:"live",label:"Queued native render",status:"rendering"},
       {id:"next",label:"Next native render",status:"waiting"}],job:"live",left:1,waiting:"",paused:false,reason:""};
     if(path==="/api/studio/status")return {state:"ready",rendering:true,progress,status:"Rendering"};
+    if(path==="/api/captions/status")return caption;
     throw Error("Unexpected endpoint "+path);
   }
   const win={};
@@ -79,6 +80,10 @@ async function run(source){
   clock+=3000;progress=null;
   await ui.activity({running:false,state:"idle"});await flush();
   check(bar.indeterminate&&!bar.hidden,"Unknown worker step count is indeterminate, not invented");
+  caption={state:"running",model:"Qwen3-VL",done:2,total:5};clock+=3000;
+  await ui.activity({running:false,state:"idle"});await flush();
+  check(walk($("sideActivityList")).some(n=>n.textContent.includes("Captioning: Qwen3-VL · 2/5")),
+    "Active caption work is visible even when the waiting queue has no caption item");
   await $("sideActivityOpen").click();
   check(navigated==="outputs","Sidebar Activity opens Runs and outputs");
   // Two successfully generated clips from the same attempt can be assembled.

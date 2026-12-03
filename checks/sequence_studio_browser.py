@@ -241,6 +241,7 @@ def run(root):
                 record = studio_queue.history(item_id=items[0]["id"])["item"]
                 assert record["status"] == "done" and record["paths"] == [str(fixture)]
                 assert record["context"]["project_id"] == p["id"]
+                page.locator("#seqAdvancedResults").evaluate("(e) => {e.open=true;}")
                 player = page.locator("#seqJobs video")
                 expect(player).to_have_count(1, timeout=15000)
                 page.wait_for_function("document.querySelector('#seqJobs video').readyState >= 1", timeout=15000)

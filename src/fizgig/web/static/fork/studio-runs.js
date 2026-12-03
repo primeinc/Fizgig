@@ -234,23 +234,32 @@
     if(activityPending||Date.now()-activityAt<2500)return;
     activityAt=Date.now();activityPending=true;
     try{
-      const [q,st]=await Promise.all([api("/api/studio/queue"),api("/api/studio/status")]);
+      const [q,st,caption]=await Promise.all([api("/api/studio/queue"),api("/api/studio/status"),api("/api/captions/status")]);
       const active=q.items.find(j=>j.id===q.job),lines=[];
       if(train&&(train.running||["starting","running","pausing"].includes(train.state)))
         lines.push("Training: "+(train.lora||"active")+" · "+(train.stage||train.state));
       if(q.job||st.rendering||st.state==="loading")
         lines.push("Studio: "+(active?.label||st.status||"worker active"));
+      const captionActive=["loading","running","translating"].includes(caption.state);
+      if(captionActive)lines.push("Captioning: "+(caption.model||"model active")+
+        (caption.total>0?" · "+caption.done+"/"+caption.total+" completed":" · "+caption.state));
       if(q.left)lines.push("Next Studio: "+(q.items.find(j=>j.status==="waiting")?.label||q.left+" waiting"));
       if(q.paused&&q.left)lines.push("Studio queue paused: "+(q.reason||"use Resume in Studio"));
       if(q.waiting)lines.push(q.waiting);
       const bar=$("sideActivityProgress"),step=Array.isArray(st.progress)?st.progress:[];
+      const studioActive=!!(q.job||st.rendering||st.state==="loading");
       const measured=step.length>=2&&Number.isFinite(step[0])&&Number.isFinite(step[1])&&step[1]>0;
-      bar.hidden=!(q.job||st.rendering||st.state==="loading");
-      if(!bar.hidden){if(measured){bar.max=step[1];bar.value=Math.max(0,Math.min(step[1],step[0]));}
-        else bar.removeAttribute("value");}
+      const captionMeasured=Number.isFinite(caption.done)&&Number.isFinite(caption.total)&&caption.total>0;
+      bar.hidden=!(studioActive||captionActive);
+      if(!bar.hidden){
+        if(studioActive&&measured){bar.max=step[1];bar.value=Math.max(0,Math.min(step[1],step[0]));}
+        else if(!studioActive&&captionMeasured){bar.max=caption.total;bar.value=Math.max(0,Math.min(caption.total,caption.done));}
+        else bar.removeAttribute("value");
+        bar.setAttribute("aria-label",studioActive?"Studio worker step progress":"Captioning completed images");
+      }
       $("sideActivityList").replaceChildren(...(lines.length?lines:["No active training or Studio render." ])
         .map(t=>el("div",{class:"side-queue-row",text:t})));
-      $("sideActivityBadge").textContent=q.job||st.rendering?"Rendering":q.left?"Queued":lines.length?"Active":"Idle";
+      $("sideActivityBadge").textContent=studioActive?"Rendering":captionActive?"Captioning":train?.running?"Training":q.left?"Queued":lines.length?"Active":"Idle";
     }catch(e){$("sideActivityList").textContent="Activity unavailable: "+e.message;}
     finally{activityPending=false;}
   }

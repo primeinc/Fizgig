@@ -417,6 +417,15 @@
     }
     for(const n of old.values())box.removeChild(n);
     box.dataset.stamp=stamp;
+    // Always-visible lightweight activity, without an autoplaying wall of video players.
+    const recent=$("seqRecentJobs");
+    if(recent){
+      recent.replaceChildren(...ordered.slice(0,5).map(j=>el("div",{class:"side-queue-row"},
+        el("strong",{text:j.label+" · "+j.status}),
+        el("span",{class:"seq-note",text:(j.request?.mode||"render")+" · "+(j.paths||[]).length+" saved artifact(s)"}))),
+        ...(ordered.length>5?[el("p",{class:"seq-note",text:"+"+(ordered.length-5)+" more; open Runs & outputs to browse history."})]:[]));
+      if(!ordered.length)recent.replaceChildren(el("p",{class:"seq-note",text:"No render jobs submitted from this project yet."}));
+    }
   }
   async function poll(){
     clearTimeout(timer);const epoch=++pollEpoch,current=p;if(!$("tab-sequence").classList.contains("active"))return;
@@ -491,6 +500,7 @@
     on("seqUseTimes","click",()=>{const f=suggest(p);if(f&&confirm("Apply reviewed timestamps as relative spacing within current endpoint frames?")){p.anchors.forEach((a,i)=>a.frame=f[i]);save();draw();}});
     on("seqCompose","click",()=>{p.overrideAuto=true;save();draw();});on("seqRender","click",()=>submit());
     on("seqNativeStudio","click",()=>showTab("studio"));
+    on("seqViewRenders","click",()=>{showTab("outputs");setTimeout(()=>$("studioRunsCard").scrollIntoView({behavior:"smooth",block:"start"}),50);});
     on("seqPause","click",async()=>{try{await api("/api/studio/queue/pause",{reason:"Paused in Sequence Studio."});poll();}catch(e){say(e.message,true);}});
     on("seqResume","click",async()=>{try{await api("/api/studio/queue/resume",{});poll();}catch(e){say(e.message,true);}});
     on("seqExport","click",()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(p,null,2)],{type:"application/json"}));el("a",{href:url,download:"sequence-project.json"}).click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
