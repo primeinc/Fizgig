@@ -252,7 +252,7 @@ async function run(source) {
   await $("seqGlobalOnly").click();await idle();
   eq(project().global,"Manual continuity baseline","Failure on second continuity batch restores manual prior version");
   check(!Object.hasOwn(project(),"globalRecoveryOriginal")&&!project().pending,"Failed request clears rollback state");
-  check($("seqStatus").textContent.includes("previous continuity restored"),"UI reports incomplete continuity generation");
+  check($("seqStatus").textContent.includes("previous continuity restored")&&$("seqStatus").textContent.includes("simulated second-batch failure"),"UI retains original failure and reports continuity rollback");
   await $("seqGlobalOnly").click();await idle();
   check(!Object.hasOwn(project(),"globalRecoveryOriginal"),"Successful refresh clears rollback state");
   return checks;

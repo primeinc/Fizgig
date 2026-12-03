@@ -389,7 +389,7 @@
     if(busy)return;
     if(!tasks.length){say("Analysis already complete. Existing captions, transition prompts and manual edits were retained.");return;}
     if(p.pending){await recover();if(p.pending)return;}
-    lock(true,"caption");cancelled=false;let completed=0, completedGlobals=0;
+    lock(true,"caption");cancelled=false;let completed=0, completedGlobals=0, failureReason="";
     const totalGlobals=tasks.filter(t=>t.kind==="global").length, previousGlobal=p.global;
     if(totalGlobals){p.globalRecoveryOriginal=previousGlobal;save();}
     meter("seqTaskProgress",0,tasks.length,true);
@@ -404,14 +404,14 @@
         apply(p.pending,await wait(r.id));if(t.kind==="global")completedGlobals++;
         delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
       }say(cancelled?"Caption batch stopped.":"Caption batch finished.");
-    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{
+    }catch(e){failureReason=e.message;if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{
       if(totalGlobals){
         // A cancelled/interrupted multi-request refresh is never allowed to
         // replace the user's prior continuity with half a generated answer.
         if(completedGlobals<totalGlobals){
           p.global=previousGlobal;
           if(!p.pending||p.pending.kind!=="global")delete p.globalRecoveryOriginal;
-          if(completedGlobals>0) say("Continuity refresh incomplete; previous continuity restored. Retry to regenerate every batch.",true);
+          if(completedGlobals>0) say("Continuity refresh incomplete"+(failureReason?": "+failureReason:cancelled?": cancelled":"")+"; previous continuity restored. Retry to regenerate every batch.",true);
         }else delete p.globalRecoveryOriginal;
         save();
       }
