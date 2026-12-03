@@ -315,7 +315,9 @@ def _cond(eng, c, width, height, frames):
         is_ref = idx is None
         img = flatten(open_upright(path))
         rect = k.get("rect")
-        if rect:
+        if rect and is_ref and k.get("free"):  # upstream 9.9.2: use the free reference crop as drawn
+            rect = tuple(int(v) for v in rect)
+        elif rect:
             x0, y0, x1, y1 = (int(v) for v in rect)
             crop_rect = _centre_crop((x1 - x0, y1 - y0), width, height)
             rect = (x0 + crop_rect[0], y0 + crop_rect[1], x0 + crop_rect[2], y0 + crop_rect[3])
