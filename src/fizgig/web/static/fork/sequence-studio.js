@@ -105,8 +105,9 @@
     if(modes.length&&!modes.some(([k])=>k===p.mode))p.mode=modes[0][0];
   }
   function plan(p,L,only){
-    validate(p);if(!L||!choices(p,L).length)throw Error("Select a supported video model using the app model switch.");
-    if(L.first_frame_ready===false&&p.mode==="forward")throw Error("Configure Vimoo SigLIP in Preferences before queuing first-frame animation.");
+    validate(p);
+    if(L&&L.first_frame_ready===false&&p.mode==="forward")throw Error("Configure Vimoo SigLIP in Preferences before queuing first-frame animation.");
+    if(!L||!choices(p,L).length)throw Error("Select a supported video model using the app model switch.");
     if(!choices(p,L).some(([mode])=>mode===p.mode))throw Error("This strategy is not supported by the selected model/checkpoint.");
     const g=L.clip, edge=g.edge_multiple||32;
     num(p.width,edge,4096,"Width");num(p.height,edge,4096,"Height");
