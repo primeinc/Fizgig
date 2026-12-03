@@ -12903,54 +12903,61 @@ function nameFromFolder(name) {
 // is skipped), retries a piece after a drop, and reports the bytes sent. Returns {ok, data, skipped}
 const PIECE = 8 * 2 ** 20;
 // Resume identity persists per tab, while separate File objects in flight have distinct staging names.
-const intoUploadIds = new WeakMap(), activeIntoUploadIds = new Set();
+// Resume an interrupted attempt in this tab; cloned tabs must never share .part ownership.
+const intoUploadRetries = new Map(), activeIntoUploadIds = new Set();
 function intoUploadId(params, file) {
-  const existing = intoUploadIds.get(file);
-  if (existing) return existing;
-  const key = "fizgig-training-upload:" + JSON.stringify(
-    [params.into, params.name, file.size, file.lastModified || 0]);
-  let id = "";
-  try { id = sessionStorage.getItem(key) || ""; } catch (_) { /* private browsing */ }
+  const key = JSON.stringify([params.into, params.name, file.size, file.lastModified || 0]);
+  let id = intoUploadRetries.get(key);
   if (!id || activeIntoUploadIds.has(id)) {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
     id = Array.from(bytes, (v) => v.toString(16).padStart(2, "0")).join("");
   }
   activeIntoUploadIds.add(id);
-  intoUploadIds.set(file, id);
-  try { sessionStorage.setItem(key, id); } catch (_) { /* storage denied */ }
-  return id;
+  intoUploadRetries.set(key, id);
+  return {id, key};
 }
 async function uploadResumable(params, file, onProgress) {
-  params = {...params, mtime: (file.lastModified || 0) / 1000};       // same name, size AND time = already there
-  if (params.into) params.upload_id = intoUploadId(params, file);
-  const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
-  let st;
-  try { st = await api(`/api/upload/status?${q({...params, size: file.size})}`); }
-  catch (e) { return {ok: false, data: {error: e.message}}; }
-  if (st.done) {
-    onProgress(file.size);
-    return {ok: true, skipped: true, data: {saved: [], skipped: [], replaced: [], path: st.path, folder: st.folder}};
-  }
-  let offset = st.have || 0, tries = 0, last = null;
-  while (true) {
-    const end = Math.min(file.size, offset + PIECE);
-    const piece = file.read ? await file.read(offset, end) : file.slice(offset, end);
-    try {
-      const r = await sendFile(`/api/upload/chunk?${q({...params, offset, total: file.size})}`, piece,
-        (sent) => onProgress(offset + sent));
-      if (!r.ok) return r;
-      last = r.data;
-      if (last.resync !== undefined) { offset = last.resync; continue; }      // the server says where it is
-      tries = 0;
-      if (last.have === undefined) return {ok: true, data: last};             // the last piece: finished
-      offset = last.have;
-    } catch (e) {                                                             // the connection dropped: wait, carry on
-      if (++tries > 6) return {ok: false, data: {error: `${file.name}: the connection kept dropping (` +
-        `${Math.round(100 * offset / file.size)}% sent). Upload again to carry on from there.`}};
-      onProgress(offset, `connection dropped, retrying (${tries})…`);
-      await new Promise((r) => setTimeout(r, 1500 * tries));
-      try { offset = (await api(`/api/upload/status?${q({...params, size: file.size})}`)).have || 0; } catch (e2) { /* still down */ }
+  params = {...params, mtime: (file.lastModified || 0) / 1000};
+  const identity = params.into ? intoUploadId(params, file) : null;
+  if (identity) params.upload_id = identity.id;
+  let completed = false;
+  try {
+    const q = (o) => Object.entries(o).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join("&");
+    let st;
+    try { st = await api(`/api/upload/status?${q({...params, size: file.size})}`); }
+    catch (e) { return {ok: false, data: {error: e.message}}; }
+    if (st.done) {
+      completed = true;
+      onProgress(file.size);
+      return {ok: true, skipped: true, data: {saved: [], skipped: [], replaced: [], path: st.path, folder: st.folder}};
+    }
+    let offset = st.have || 0, tries = 0, last = null;
+    while (true) {
+      const end = Math.min(file.size, offset + PIECE);
+      const piece = file.read ? await file.read(offset, end) : file.slice(offset, end);
+      try {
+        const r = await sendFile(`/api/upload/chunk?${q({...params, offset, total: file.size})}`, piece,
+          (sent) => onProgress(offset + sent));
+        if (!r.ok) return r;
+        last = r.data;
+        if (last.resync !== undefined) { offset = last.resync; continue; }
+        tries = 0;
+        if (last.have === undefined) { completed = true; return {ok: true, data: last}; }
+        offset = last.have;
+      } catch (e) {
+        if (++tries > 6) return {ok: false, data: {error: `${file.name}: the connection kept dropping (` +
+          `${Math.round(100 * offset / file.size)}% sent). Upload again to carry on from there.`}};
+        onProgress(offset, `connection dropped, retrying (${tries})…`);
+        await new Promise((r) => setTimeout(r, 1500 * tries));
+        try { offset = (await api(`/api/upload/status?${q({...params, size: file.size})}`)).have || 0; }
+        catch (e2) { /* still down */ }
+      }
+    }
+  } finally {
+    if (identity) {
+      activeIntoUploadIds.delete(identity.id);
+      if (completed && intoUploadRetries.get(identity.key) === identity.id) intoUploadRetries.delete(identity.key);
     }
   }
 }
