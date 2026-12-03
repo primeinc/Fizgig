@@ -76,8 +76,13 @@ def test_assembly_ffmpeg_contract_preserves_or_explicitly_omits_audio():
     clips = ["clip-1.mp4", "clip-2.mp4"]
     silent = studio_assembly._command("/bin/ffmpeg", clips, "/out/final.mp4", "silent")
     audible = studio_assembly._command("/bin/ffmpeg", clips, "/out/final.mp4", "keep")
-    assert "concat=n=2:v=1:a=0[v]" in silent and "-an" in silent
-    assert "concat=n=2:v=1:a=1[v][a]" in audible and "-c:a" in audible
+    # The concat filter is part of the -filter_complex argument, not a separate argv entry.
+    assert "-filter_complex" in silent and "-filter_complex" in audible
+    silent_filter = silent[silent.index("-filter_complex") + 1]
+    audible_filter = audible[audible.index("-filter_complex") + 1]
+    assert "concat=n=2:v=1:a=0[v]" in silent_filter and "-an" in silent
+    assert "concat=n=2:v=1:a=1[v][a]" in audible_filter and "-c:a" in audible
+    assert "[0:a:0]" not in silent_filter and "[0:a:0]" in audible_filter
     assert "-map" in silent and "[v]" in silent
     assert "-progress" in silent and "pipe:1" in silent
     assert "-c:v" in audible and "libx264" in audible
