@@ -127,17 +127,24 @@ async function run(source) {
   // Test planner and the real Queue inference button.
   p=project();const pp=C.pairs(p);
   eq(C.plan(p,layout).map(j=>j.frames),[22,22,22],"Pairwise native lengths");
+  check(project().assembleFinal===false,"Automatic final assembly starts as an explicit user opt-in");
+  $("seqAssembleFinal").checked=true;await $("seqAssembleFinal").fire("change");
+  $("seqAssemblyAudio").value="silent";await $("seqAssemblyAudio").fire("change");
+  check(project().assembleFinal&&project().assemblyAudio==="silent","Explicit assembly and sound preferences persist");
   await $("seqRender").click();await idle();
   let payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   eq(payloads.length,3,"Render button submits each pair");
   check(payloads.every(x=>x.context&&x.context.project_id===project().id&&x.context.run_id===payloads[0].context.run_id),
     "Every pairwise segment is linked to one durable project and attempt");
   check(payloads[0].context.strategy==="pairwise","Exact rendering strategy retained in history context");
+  check(payloads.every(x=>x.context.auto_assemble==="1"&&x.context.assembly_audio==="silent"),
+    "Opted-in pairwise attempt carries server-side auto-assembly intent on every segment");
   eq(payloads[0].render.extra.keyframes,[{slot:"first",path:"/uploads/anchor0.png"},{slot:"last",path:"/uploads/anchor1.png"}],"Actual pair payload uses native slots");
   check(payloads[0].render.state.prompt.includes("Motion anchor0.png to anchor1.png"),"Pair-specific motion prompt forwarded");
   $("seqMode").value="window";await $("seqMode").fire("change");await $("seqRender").click();await idle();
   payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   eq(payloads.at(-1).render.extra.keyframes.map(x=>x.frame_index),[0,21,42,63],"Actual four-anchor window payload");
+  check(!payloads.at(-1).context.auto_assemble,"Non-pairwise strategy never triggers pairwise auto assembly");
   $("seqMode").value="continuation";await $("seqMode").fire("change");await $("seqCompose").click();
   check(project().override.includes("0.875s:"),"Continuation override uses native timed-prompt syntax");
   await $("seqRender").click();await idle();

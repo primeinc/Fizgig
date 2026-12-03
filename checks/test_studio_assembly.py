@@ -8,6 +8,7 @@ from fizgig.web import studio, studio_queue, studio_assembly
 @pytest.fixture
 def recorded(monkeypatch, tmp_path):
     studio_assembly._tasks.clear()
+    studio_assembly._pending_auto.clear()
     root = tmp_path / "Studio_Outputs"
     root.mkdir()
     rows = {}
