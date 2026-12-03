@@ -37,10 +37,14 @@ def run(root):
         directory.mkdir()
     prefs = Path(server.PREFS_FILE)
     prefs.parent.mkdir(exist_ok=True, parents=True)
+    # The positive Vimoo browser case explicitly configures its optional image encoder.
+    # This fixture proves layout/queue wiring, not loaded model weights or inference.
+    siglip = root / "fixture-vimoo-siglip.safetensors"
+    siglip.touch()
     prefs.write_text(json.dumps({
         "welcome_v8_hidden": "1", "sysmem_tip_hidden": "1",
         "update_check": "0", "input_dataset_dir": str(dataset),
-        "studio_outputs_dir": str(outputs),
+        "studio_outputs_dir": str(outputs), "vimoo_siglip": str(siglip),
     }), encoding="utf-8")
     source = root / "source"
     source.mkdir()
