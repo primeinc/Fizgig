@@ -368,7 +368,13 @@ def make(folder, mp, log=print, ext=".txt"):
         if stem in gone:
             continue
         mk = mask_for_stem(picture_dir(folder, n), stem)
-        generated = bool(mk and recipe_mask(mk))
+        try:
+            generated = bool(mk and recipe_mask(mk))
+        except (OSError, ValueError) as e:
+            # Ordinary unreadable masks are ignored by the training mask report.
+            # Keep the photo eligible, and remove any stale derived mask below.
+            log(f"[detail crops] {n}: can't read mask {os.path.basename(mk)} ({e}) - ignoring it")
+            mk, generated = None, False
         # A generated mask is aligned with the actual training picture, not a possibly uncropped
         # original (which might contain excluded pixels). Preserve that geometry for derived crops.
         src = os.path.join(picture_dir(folder, n), n) if generated else source(folder, n)
@@ -423,8 +429,13 @@ def make(folder, mp, log=print, ext=".txt"):
                         if m.size != (w, h):
                             m = m.resize((w, h))
                         m.crop((x, y, x + s, y + s)).save(mask_out)
-                except Exception:
-                    pass
+                except (OSError, ValueError) as e:
+                    log(f"[detail crops] {n}: can't read mask {os.path.basename(mk)} ({e}) - ignoring it")
+                    # A failed refresh must not leave the previous crop's mask in use.
+                    try:
+                        os.remove(mask_out)
+                    except FileNotFoundError:
+                        pass
         if man.get(stem) and man[stem].get("box") != [x, y, s]:   # a new crop: its old caption no longer fits
             try:
                 os.remove(os.path.join(out, stem + ext))

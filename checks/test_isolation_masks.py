@@ -139,3 +139,53 @@ def test_generated_subject_masks_survive_composites_and_empty_photos_are_omitted
         cap = stem.with_suffix(".txt").read_text()
         mine = slice(0, mp.PANEL) if "on the right, and" in cap else slice(mp.PANEL, None)
         assert np.asarray(masks.read_mask(str(stem) + "-masklabel.png"))[:, mine][:, mp.PANEL//2+8:].max() == 64
+
+
+@pytest.mark.parametrize("damaged", ["unidentified", "truncated"])
+def test_unreadable_ordinary_subject_mask_does_not_abort_composites(tmp_path, monkeypatch, damaged):
+    from fizgig.dataset import masks
+    people = _strangers(tmp_path)
+    monkeypatch.setattr(mp, "strangers", lambda: people)
+    monkeypatch.setattr(mp._Faces, "center", lambda self, im: None)
+    folder, out = tmp_path / "subject", tmp_path / "out"
+    folder.mkdir()
+    Image.new("RGB", (600, 800), "blue").save(folder / "subject.png")
+    path = folder / "subject-masklabel.png"
+    if damaged == "unidentified":
+        path.write_bytes(b"not an image")
+    else:
+        Image.new("L", (600, 800), 255).save(path)
+        data = path.read_bytes()
+        pos = data.index(b"IDAT") + 4
+        path.write_bytes(data[:pos + 3])
+        assert not masks.recipe_mask(path)
+        with pytest.raises(OSError):
+            masks.read_mask(path)
+    logs = []
+    mp.build([{"folder": str(folder), "fused": "subject", "out": str(out), "index": 1}], log=logs.append)
+    for k in range(mp.PER_SUBJECT):
+        stem = out / f"{mp.PREFIX}{k:02d}"
+        cap = stem.with_suffix(".txt").read_text()
+        mine = slice(0, mp.PANEL) if "on the right, and" in cap else slice(mp.PANEL, None)
+        mask = np.asarray(Image.open(str(stem) + "-masklabel.png"))
+        assert mask[:, mine].min() == 255
+        assert np.asarray(Image.open(stem.with_suffix(".png")))[:, mine, 2].min() == 255
+    if damaged == "unidentified":
+        assert any("can't read mask" in msg for msg in logs)
+
+
+def test_known_generated_hard_mask_corruption_is_not_ignored(tmp_path, monkeypatch):
+    from PIL.PngImagePlugin import PngInfo
+    from fizgig.dataset import masks
+    monkeypatch.setattr(mp, "strangers", lambda: _strangers(tmp_path))
+    monkeypatch.setattr(mp._Faces, "center", lambda self, im: None)
+    folder = tmp_path / "subject"
+    folder.mkdir()
+    Image.new("RGB", (600, 800), "blue").save(folder / "subject.png")
+    info = PngInfo()
+    info.add_text(masks.RECIPE_MARKER, "1")
+    info.add_text(masks.HARD_MARKER, "1")
+    Image.new("L", (600, 800), 255).save(folder / "subject-masklabel.png", pnginfo=info)
+    with pytest.raises(ValueError, match="lost its alpha channel"):
+        mp.build([{"folder": str(folder), "fused": "subject", "out": str(tmp_path / "out"), "index": 1}],
+                 log=lambda _: None)

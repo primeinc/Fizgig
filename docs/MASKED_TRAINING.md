@@ -98,6 +98,7 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 
 - **All-black ordinary mask.** It leaves nothing to train on. An explicit all-black SAM recipe mask instead skips that picture in masked training. Hard-exclusion and explicit-skip masks require Masked training; Start will not silently treat them as ordinary pictures.
 - **Not its picture's shape.** The picture was cropped or rotated after the mask was made.
+- **Unreadable ordinary mask.** Detail crops and LoRA Isolation retain the photo rather than failing solely because its ordinary mask cannot be opened. Detail-crop refresh also removes stale derived masks when the source mask cannot be decoded. Recognizable generated masks with invalid hard-exclusion metadata remain errors; they must not be silently treated as unmasked photos. A file whose header is unreadable cannot identify itself as generated; keep the original recipe and regenerate damaged masks before training.
 
 **Masks go with their pictures.** Remove on the Captions tab, Move Marked in the Look Filter, Image Prep's resize and face crops, Move a run and a training share all take a picture's mask along.
 
@@ -108,3 +109,8 @@ Each step takes longer: one extra pass through the model, without the LoRA. In o
 ### Inference reuse
 
 Multiple uncached text prompts share the existing SAM detector's cached image backbone. Each distinct phrase still runs its own text-conditioned detection and refinement. While detections remain in the bounded in-memory cache, changing strengths, exclusion modes and redaction colors recomposes them without loading SAM again. The real-checkpoint acceptance test compares the shared-trunk detector against the original full-forward result and exercises overlapping person/face prompts.
+
+
+### Training memory (upstream 9.9.2)
+
+This branch integrates [Fizgig 9.9.2](https://github.com/shootthesound/Fizgig/tree/e011d1f6e23567792e95c0e76c587e285f3ecf51). Its shared trainer enables CPU EMA shadows in both regular and short-run EMA modes when the automatic precision/swap planner retains a tight 4-bit fit with EMA enabled (upstream [#422](https://github.com/shootthesound/Fizgig/issues/422), `families/train.py::train_family`, `training/ema.py::EMAWeights`). A shared-weight merge waits for any pending EMA update before touching its shadow. This is the upstream conditional memory policy, not unconditional CUDA offloading or a measured VRAM guarantee for this branch.

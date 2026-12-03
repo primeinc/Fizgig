@@ -366,7 +366,14 @@ def build(subjects, ext=".txt", seed=42, log=print, face_first=True):
         generated_masks = {}
         for n in photos:
             m = mask_for(os.path.join(s["folder"], n))
-            if m and recipe_mask(m):
+            if not m:
+                continue
+            try:
+                generated = recipe_mask(m)
+            except (OSError, ValueError) as e:
+                log(f"[multi-person] {n}: can't read mask {os.path.basename(m)} ({e}) - ignoring it")
+                continue
+            if generated:
                 generated_masks[n] = m
         photos = [n for n in photos if n not in generated_masks or not recipe_mask_empty(generated_masks[n])]
         if not photos:
