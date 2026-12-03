@@ -532,7 +532,8 @@ class BucketBatchManager:
         # Never more than per_epoch, so splitting batches can always reach it.
         whole = {r: int(v) for r, v in self._raw.items()}
         self._n_batches = sum(math.ceil(q / self.bucket_batch(r)) for r, q in whole.items()) + min(
-            per_epoch - sum(whole.values()), sum(1 for r in self.bucket_resos if whole[r] % self.bucket_batch(r) == 0))
+            per_epoch - sum(whole.values()), sum(1 for r in self.bucket_resos if self._raw[r] > whole[r]
+                                                     and whole[r] % self.bucket_batch(r) == 0))
         self.bucket_batch_indices = self._fit(self._indices(quota))
         return total
 

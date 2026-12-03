@@ -28,6 +28,7 @@ import subprocess
 import sys
 import threading
 import time
+import weakref
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
@@ -3137,11 +3138,31 @@ def _upload_target(folder, name, single, into=""):
     return name, ext, dest, os.path.join(dest, f".{name}.part")
 
 
-def upload_status(folder, name, single, size, mtime=None, into=""):
+def _training_upload_part(tmp, into, upload_id):
+    """A distinct partial file for every browser upload; never share one between tabs."""
+    if not into:
+        return tmp
+    if not re.fullmatch(r"[A-Za-z0-9_-]{12,80}", upload_id or ""):
+        raise ValueError("Reload the page before uploading to the training folder.")
+    return tmp[:-5] + "." + upload_id + ".part"
+
+
+_upload_part_locks = weakref.WeakValueDictionary()
+_upload_part_locks_guard = threading.Lock()
+
+
+def _upload_part_lock(part):
+    # One lock per active upload identity, so unrelated names can upload in parallel.
+    with _upload_part_locks_guard:
+        return _upload_part_locks.setdefault(part, threading.Lock())
+
+
+def upload_status(folder, name, single, size, mtime=None, into="", upload_id=""):
     """For a resumed upload: how much of the file is already here (its .part), or done (the file itself: the same
     size and the same modified time - an edited caption of the same length is sent again), so the page sends only
     the rest - or nothing."""
     name, ext, dest, tmp = _upload_target(folder, name, single, into)
+    tmp = _training_upload_part(tmp, into, upload_id)
     final = os.path.join(dest, name)
     same_time = mtime is not None and os.path.isfile(final) and abs(os.path.getmtime(final) - mtime) < 2
     if ext != ".zip" and os.path.isfile(final) and os.path.getsize(final) == size and same_time:
@@ -3152,39 +3173,39 @@ def upload_status(folder, name, single, size, mtime=None, into=""):
     return {"have": have if have <= size else 0, "done": False}
 
 
-def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None, into=""):
-    """One piece of a file at `offset` (a big upload goes up in pieces, so a dropped connection costs one piece, not
-    the file); the last piece finishes it exactly as a whole-file upload. A piece that doesn't follow on from what
-    is here is refused with what is here, so the page carries on from there."""
+def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=None, into="", upload_id=""):
+    """Write a resumable piece; into-training submissions keep isolated partial bytes."""
     name, ext, dest, tmp = _upload_target(folder, name, single, into)
-    if into and offset == 0 and os.path.exists(os.path.join(dest, name)):
-        raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
+    tmp = _training_upload_part(tmp, into, upload_id)
     os.makedirs(dest, exist_ok=True)
-    have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
-    if offset != (0 if offset == 0 else have):
-        return {"resync": have}
-    left = length
-    with open(tmp, "wb" if offset == 0 else "r+b") as f:
-        f.seek(offset)
-        f.truncate()
-        while left > 0:
-            chunk = rfile.read(min(left, 1 << 20))
-            if not chunk:
-                break
-            f.write(chunk)
-            left -= len(chunk)
-    if left:
-        return {"resync": os.path.getsize(tmp)}       # cut off mid-piece: what arrived stays, the page resends the rest
-    if offset + length < total:
-        return {"have": offset + length}
-    done = _finish_upload(name, ext, dest, tmp, single)
-    if mtime is not None and ext != ".zip":            # it keeps its own modified time, as a copied file does
-        try:
-            os.utime(os.path.join(dest, name), (mtime, mtime))
-        except OSError:
-            pass
-    return done
-
+    with _upload_part_lock(tmp):
+        final = os.path.join(dest, name)
+        if into and os.path.exists(final):
+            raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
+        have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
+        if offset != (0 if offset == 0 else have):
+            return {"resync": have}
+        left = length
+        with open(tmp, "wb" if offset == 0 else "r+b") as f:
+            f.seek(offset)
+            f.truncate()
+            while left > 0:
+                chunk = rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            return {"resync": os.path.getsize(tmp)}
+        if offset + length < total:
+            return {"have": offset + length}
+        done = _finish_upload(name, ext, dest, tmp, single, into=bool(into))
+        if mtime is not None and ext != ".zip":
+            try:
+                os.utime(final, (mtime, mtime))
+            except OSError:
+                pass
+        return done
 
 def _save_upload(folder, name, rfile, length, single=False) -> dict:
     """A whole file in one request, into a folder under uploads_root() (training data), or `single`: one file into
@@ -3211,7 +3232,7 @@ def _save_upload(folder, name, rfile, length, single=False) -> dict:
     return _finish_upload(name, ext, dest, tmp, single)
 
 
-def _finish_upload(name, ext, dest, tmp, single):
+def _finish_upload(name, ext, dest, tmp, single, into=False):
     """The arrived file put in place: a zip unpacked (what it held), anything else renamed from its .part."""
     saved, skipped, replaced, badname = [], [], [], []
     if ext == ".zip" and not single:
@@ -3250,11 +3271,25 @@ def _finish_upload(name, ext, dest, tmp, single):
         finally:
             os.remove(tmp)
     else:
-        if os.path.exists(os.path.join(dest, name)):
-            replaced.append(name)
-        os.replace(tmp, os.path.join(dest, name))
+        final = os.path.join(dest, name)
+        if into:
+            # Link fails atomically if the destination already exists. The part lives in the
+            # same directory, so both names refer to the completed bytes until unlink.
+            try:
+                os.link(tmp, final)
+            except FileExistsError:
+                os.remove(tmp)
+                raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass  # the published inode is complete; stale part cleanup is best effort
+        else:
+            if os.path.exists(final):
+                replaced.append(name)
+            os.replace(tmp, final)
         saved.append(name)
-    return {"folder": _upload_top(dest, single), "saved": sorted(set(saved)), "skipped": skipped,
+    return {"folder": dest if into else _upload_top(dest, single), "saved": sorted(set(saved)), "skipped": skipped,
             "replaced": replaced,
             "badname": badname}
 
@@ -4256,7 +4291,8 @@ class Handler(BaseHTTPRequestHandler):
                 mt = (qs.get("mtime") or [""])[0]
                 return self.json(upload_status((qs.get("folder") or [""])[0], (qs.get("name") or [""])[0],
                                                bool((qs.get("single") or [""])[0]), int((qs.get("size") or ["0"])[0]),
-                                               float(mt) if mt else None, (qs.get("into") or [""])[0]))
+                                               float(mt) if mt else None, (qs.get("into") or [""])[0],
+                                               (qs.get("upload_id") or [""])[0]))
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
         if path == "/api/upload/root":
@@ -4696,7 +4732,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 d = save_chunk(g("folder"), g("name"), self.rfile, int(self.headers.get("Content-Length") or 0),
                                int(g("offset") or 0), int(g("total") or 0), single=bool(g("single")),
-                               mtime=float(g("mtime")) if g("mtime") else None, into=g("into"))
+                               mtime=float(g("mtime")) if g("mtime") else None,
+                               into=g("into"), upload_id=g("upload_id"))
                 if d.get("saved") and g("single"):
                     d["path"] = os.path.join(d["folder"], d["saved"][0])
                 return self.json(d)
