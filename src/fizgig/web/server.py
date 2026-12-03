@@ -3193,10 +3193,17 @@ def _cleanup_completed_training_parts(dest, name):
             for entry in entries:
                 if (entry.name.startswith(prefix) and entry.name.endswith(".part")
                         and re.fullmatch(r"[A-Za-z0-9_-]{12,80}", entry.name[len(prefix):-5])):
+                    # The completing upload must not remove another request's
+                    # staging file while its writer owns that upload identity.
+                    lock = _upload_part_lock(entry.path)
+                    if not lock.acquire(blocking=False):
+                        continue
                     try:
                         os.unlink(entry.path)
                     except OSError:
-                        pass  # an active writer or denied cleanup must not change publication
+                        pass  # cleanup is best effort once no active writer owns the part
+                    finally:
+                        lock.release()
     except OSError:
         pass
 
