@@ -93,6 +93,7 @@ def test_resumed_upload_cannot_replace_intervening_winner(folder):
     assert piece("test-upload-resume-b", b"BBBB", 4, 8)["saved"] == ["resume.png"]
     with pytest.raises(ValueError, match="already has a file"):
         piece("test-upload-resume-a", b"AAAA", 4, 8)
+    assert not (folder / ".resume.png.test-upload-resume-a.part").exists()
     assert (folder / "resume.png").read_bytes() == b"BBBBBBBB"
 
 
@@ -100,3 +101,19 @@ def test_upload_requires_unique_identity_when_adding_to_training(folder):
     with pytest.raises(ValueError, match="Reload the page"):
         server.save_chunk("", "unnamed.png", io.BytesIO(b"data"), 4, 0, 4, into=str(folder))
     assert not (folder / "unnamed.png").exists()
+
+
+def test_atomic_no_replace_does_not_depend_on_hard_links(folder, monkeypatch):
+    """The native rename path publishes on a filesystem without link support."""
+    import errno
+
+    def no_links(*_args):
+        raise OSError(errno.EOPNOTSUPP, "links unsupported")
+
+    monkeypatch.setattr(server.os, "link", no_links)
+    result = _send(folder, "native.png", b"first", upload_id="test-upload-native")
+    assert result["saved"] == ["native.png"]
+    assert (folder / "native.png").read_bytes() == b"first"
+    with pytest.raises(ValueError, match="already has a file"):
+        _send(folder, "native.png", b"second", upload_id="test-upload-nextid")
+    assert (folder / "native.png").read_bytes() == b"first"
