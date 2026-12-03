@@ -213,6 +213,25 @@ def test_sequence_snapshot_survives_history_clear_and_rerun(q):
                          context={"project_id": "p"}, snapshot={**snapshot, "id": "other"})
 
 
+def test_unwritable_queue_refuses_remove_clear_and_reorder(q, monkeypatch, tmp_path):
+    a = _job("a")
+    b = _job("b")
+    c = _job("c")
+    studio_queue.job_ended(a["id"], True, ["/out/done.mp4"])
+    before = [i["id"] for i in studio_queue.status()["items"]]
+    monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "missing" / "studio_queue.json"))
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.remove(b["id"])
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.clear_done()
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    with pytest.raises(ValueError, match="persist Studio queue"):
+        studio_queue.move(c["id"], -1)
+    assert [i["id"] for i in studio_queue.status()["items"]] == before
+    assert studio_queue.status()["persistence_error"]
+
+
 def test_unwritable_queue_refuses_to_admit_job(q, monkeypatch, tmp_path):
     monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "missing" / "studio_queue.json"))
     with pytest.raises(ValueError, match="persist Studio queue"):

@@ -337,8 +337,13 @@ def remove(item_id):
         except (OSError, ValueError) as exc:
             _q["history_error"] = str(exc)
             raise ValueError("Could not preserve the job history: "+str(exc)) from exc
-        _q["items"] = [i for i in _q["items"] if i["id"] != item_id]
-        _save()
+        before = _q["items"]
+        _q["items"] = [i for i in before if i["id"] != item_id]
+        try:
+            _save(strict=True)
+        except ValueError:
+            _q["items"] = before
+            raise
 
 
 def clear_done():
@@ -351,8 +356,13 @@ def clear_done():
         except (OSError, ValueError) as exc:
             _q["history_error"] = str(exc)
             raise ValueError("Could not preserve the job history: "+str(exc)) from exc
-        _q["items"] = [i for i in _q["items"] if i.get("status") not in ("done", "failed")]
-        _save()
+        before = _q["items"]
+        _q["items"] = [i for i in before if i.get("status") not in ("done", "failed")]
+        try:
+            _save(strict=True)
+        except ValueError:
+            _q["items"] = before
+            raise
 
 
 def move(item_id, delta):
@@ -369,7 +379,11 @@ def move(item_id, delta):
         items = _q["items"]
         ia, ib = items.index(w[a]), items.index(w[b])
         items[ia], items[ib] = items[ib], items[ia]
-        _save()
+        try:
+            _save(strict=True)
+        except ValueError:
+            items[ia], items[ib] = items[ib], items[ia]
+            raise
 
 
 def pause(reason):
