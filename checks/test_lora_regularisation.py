@@ -360,3 +360,30 @@ def test_fractional_boundary_still_allows_required_extra_batch():
         keys = [it.item_key for r, start, end in bm.bucket_batch_indices
                 for it in bm.buckets[r][start:end]]
         assert len(keys) == len(set(keys)) == 6
+
+
+def test_bigger_batches_never_go_over_the_limit():
+    """Batch size 2 and 4 regularisation pictures an epoch: when the draw moved a picture between buckets the epoch
+    needed one step fewer, and the steps were kept by training a batch twice, 6 pictures instead of 4 (or, one step
+    more, by dropping a batch: 2 or 3). Every epoch now trains exactly the limit, no picture twice, at the same steps."""
+    import random
+    from fizgig.dataset.image_dataset import BucketBatchManager
+
+    class It:
+        def __init__(self, k):
+            self.item_key = k
+
+    for sizes, per_epoch, bs in (((5, 3), 4, 2), ((7, 5, 3), 6, 2), ((9, 6, 4, 2), 7, 3), ((40, 3, 3), 9, 4)):
+        bm = BucketBatchManager({(512 + 64 * j, 512): [It(f"{j}_{i}") for i in range(n)]
+                                 for j, n in enumerate(sizes)}, bs)
+        bm.limit(per_epoch)
+        steps, draws = len(bm), set()
+        for e in range(60):
+            random.seed(e)
+            bm.shuffle()
+            keys = [it.item_key for r, s, e2 in bm.bucket_batch_indices for it in bm.buckets[r][s:e2]]
+            assert len(bm) == steps and len(keys) == len(set(keys)) == per_epoch
+            assert all(0 < e2 - s <= bs for _, s, e2 in bm.bucket_batch_indices)
+            assert len(bm.timestep_pool or [None] * steps) == steps
+            draws.add(tuple(sorted(bm.quota.items())))
+        assert len(draws) > 1                       # the draw did move pictures between buckets

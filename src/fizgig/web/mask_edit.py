@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image
 
 from fizgig.dataset.automask import pictures
-from fizgig.dataset.masks import MASK_SUFFIX, MIN_COVER, folder_names, mask_for, read_mask
+from fizgig.dataset.masks import MASK_SUFFIX, folder_names, mask_for, read_mask, hard_mask, recipe_mask, save_recipe_mask
 from fizgig.utils.upright import upright
 
 
@@ -69,7 +69,8 @@ def sam_click(folder, name, x, y, model_path):
 
 def save(folder, name, png_data_url):
     """Write the painted mask (a PNG data URL, white = train) as the picture's photo-masklabel.png, replacing any mask
-    it had. An all-black mask removes the file instead (the picture then trains as normal). -> {"saved"|"removed"}."""
+    it had. An all-black ordinary mask removes the file; a generated mask remains an explicit skip.
+    Existing hard exclusions survive painting. -> {"saved"|"removed"}."""
     pic = _picture(folder, name)
     raw = base64.b64decode(png_data_url.split(",", 1)[1] if "," in png_data_url else png_data_url)
     with Image.open(io.BytesIO(raw)) as im:
@@ -86,13 +87,14 @@ def save(folder, name, png_data_url):
     out = os.path.join(folder, os.path.splitext(name)[0] + MASK_SUFFIX + ".png")
     if old and old.lower().endswith(".png"):
         out = old                                         # same file, so a running run keeps finding it
-    if float(np.asarray(mask, np.float32).mean()) / 255.0 < MIN_COVER:
+    generated = bool(old and recipe_mask(old))
+    hard = hard_mask(old) if old else None
+    # Empty generated masks are explicit skips; a manually cleared legacy mask remains a clear operation.
+    if not mask.getbbox() and not generated and hard is None:
         if old:
             os.remove(old)
         return {"removed": True}
-    tmp = out + ".part"
-    mask.save(tmp, "PNG")
-    os.replace(tmp, out)
+    save_recipe_mask(out, mask, hard, generated=generated)
     if old and os.path.normcase(old) != os.path.normcase(out):
         os.remove(old)                                    # one mask per picture
     return {"saved": True}

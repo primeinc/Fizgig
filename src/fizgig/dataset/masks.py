@@ -78,7 +78,8 @@ def folder_masks(folder, image_exts):
 def mask_weight(m, floor):
     """A mask in [0, 1] -> the loss weight: never below the floor, 1 where it's white - OneTrainer's clamp, so a mask
     made there weights exactly as it did there."""
-    return m.clamp(min=float(floor), max=1.0)
+    # Negative infinity is reserved for hard-excluded latent cells. Preserve it until the family loss.
+    return m.clamp(min=float(floor), max=1.0).masked_fill(m.isneginf(), -float('inf'))
 
 
 def weights_with_side_by_sides(m, sbs, floor, masked_training):
@@ -88,7 +89,7 @@ def weights_with_side_by_sides(m, sbs, floor, masked_training):
     import torch
     fl = torch.tensor([0.0 if s else (float(floor) if masked_training else 1.0) for s in sbs],
                       device=m.device, dtype=m.dtype).view(-1, *([1] * (m.dim() - 1)))
-    return torch.maximum(m, fl).clamp(max=1.0)
+    return torch.maximum(m, fl).clamp(max=1.0).masked_fill(m.isneginf(), -float('inf'))
 
 
 MIN_COVER = 0.01        # a mask with less white than this (an all-black one) leaves nothing to train on: not used
@@ -118,6 +119,93 @@ def read_mask(path):
         return im.convert("L")
 
 
+# A generated mask is still a normal grayscale mask PNG. When it has hard exclusions, LA alpha=0 plus
+# this explicit marker reserves those pixels for zero loss even at a nonzero floor or with a prior.
+RECIPE_MARKER = "fizgig_weighted_mask"
+HARD_MARKER = "fizgig_hard_exclusion"
+
+
+def recipe_mask(path):
+    from PIL import Image
+    with Image.open(path) as im:
+        return im.info.get(RECIPE_MARKER) == "1"
+
+
+def hard_mask(path):
+    """Return a PIL L hard-exclusion map (white = excluded), or None for ordinary masks."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as im:
+        if im.info.get(HARD_MARKER) != "1":
+            return None
+        if im.mode not in ("LA", "RGBA"):
+            raise ValueError("Hard exclusion mask has lost its alpha channel")
+        return ImageOps.invert(im.getchannel("A"))
+
+
+def as_hard_mask(hard):
+    """Positive or negative filter support means excluded, including sub-byte resampling weights."""
+    from PIL import Image
+    import numpy as np
+    return Image.fromarray((np.asarray(hard) != 0).astype(np.uint8) * 255, "L")
+
+
+def resize_hard_mask(hard, size):
+    """Conservative area overlap: any hard source pixel contributing to an output pixel wins."""
+    import cv2
+    import numpy as np
+    if hard.size == tuple(size):
+        return as_hard_mask(hard)
+    data = (np.asarray(hard) != 0).astype(np.float32)
+    return as_hard_mask(cv2.resize(data, tuple(size), interpolation=cv2.INTER_AREA))
+
+
+def save_recipe_mask(path, mask, hard=None, generated=True):
+    """Atomic PNG write; ordinary viewers see the same black/white training mask."""
+    from PIL import Image, ImageOps
+    from PIL.PngImagePlugin import PngInfo
+    from fizgig.dataset.prep import atomic_png_save
+    import numpy as np
+    if not isinstance(mask, Image.Image):
+        mask = Image.fromarray(np.rint(np.clip(mask, 0, 1) * 255).astype(np.uint8), "L")
+    mask = mask.convert("L")
+    info = PngInfo()
+    if generated:
+        info.add_text(RECIPE_MARKER, "1")
+    if hard is not None:
+        hard = resize_hard_mask(as_hard_mask(hard), mask.size)
+        if hard.getbbox():
+            mask.paste(0, mask=hard)
+            mask.putalpha(ImageOps.invert(hard))
+            info.add_text(HARD_MARKER, "1")
+    atomic_png_save(mask, str(path), pnginfo=info)
+
+
+def recipe_mask_empty(path):
+    return recipe_mask(path) and not read_mask(path).getbbox()
+
+
+def requires_masked_training(path):
+    """A hard exclusion or explicit generated skip must not silently become ordinary training."""
+    from PIL import Image
+    try:
+        with Image.open(path) as im:
+            hard = im.info.get(HARD_MARKER) == "1"
+            generated = im.info.get(RECIPE_MARKER) == "1"
+    except OSError:
+        return False  # ordinary unreadable masks retain the existing invalid-mask report
+    if hard:
+        return True
+    try:
+        return generated and not read_mask(path).getbbox()
+    except OSError:
+        return generated  # a corrupt generated mask cannot quietly become unmasked training
+
+
+def strict_mask_paths(folders, image_exts):
+    return [m for folder in folders if folder
+            for m in folder_masks(folder, image_exts).values() if requires_masked_training(m)]
+
+
 def exif_rotated(image_path):
     """Does the picture carry a rotation flag (EXIF orientation other than 1)? Image Prep re-saves such a picture
     upright."""
@@ -140,10 +228,14 @@ def mask_problem(path, image_size, image_path=None):
         return "can't be read"
     if not aspect_ok(size, image_size):
         return "isn't the shape of its picture (cropped or rotated after the mask was made?)"
-    import numpy as np
-    m = np.asarray(read_mask(path).reduce(4) if min(size) >= 64 else read_mask(path), dtype=np.float32) / 255.0
-    if float(m.mean()) < MIN_COVER:
-        return "is (almost) all black - it leaves nothing to train on"
+    try:
+        hard_mask(path)  # also validates the alpha channel when a hard marker is present
+        generated = recipe_mask(path)
+        decoded = read_mask(path)  # a readable PNG header does not prove its pixel stream is intact
+        if not generated and not decoded.getbbox():
+            return "is all black - it leaves nothing to train on"
+    except (ValueError, OSError) as e:
+        return str(e) or "can't be read"
     return ""
 
 
@@ -151,7 +243,7 @@ _MEMO = {}
 
 
 def load_mask(path, image_size, bucket_reso, latent_hw):
-    """A mask on a cached latent's grid: (h, w) float32 numpy in [0, 1], or None when the mask can't be used (the
+    """A mask on a cached latent's grid: (h, w) float32 numpy in [0, 1] with -inf for hard exclusions, or None when the mask can't be used (the
     training prep checked it with mask_problem and logged any it won't use). image_size: the picture's (w, h) as cached;
     bucket_reso: its bucket (w, h); latent_hw: the latent's (h, w)."""
     try:
@@ -163,6 +255,7 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         return _MEMO[key]
     import cv2
     import numpy as np
+    from PIL import Image
     from fizgig.dataset.image_dataset import resize_image_to_bucket
     m = read_mask(path)
     out = None
@@ -174,6 +267,17 @@ def load_mask(path, image_size, bucket_reso, latent_hw):
         px = resize_image_to_bucket(m, tuple(bucket_reso)).astype(np.float32) / 255.0
         out = cv2.resize(px, (int(latent_hw[1]), int(latent_hw[0])), interpolation=cv2.INTER_AREA)
         out = np.clip(out, 0.0, 1.0)
+        hard = hard_mask(path)
+        if recipe_mask_empty(path):
+            out.fill(-np.inf)  # an explicit skip edited during a run still contributes no direct or prior loss
+        if hard is not None:
+            hard = resize_hard_mask(hard, image_size)
+            # Match the image's centre crop and resampling support, in float so even tiny hard
+            # regions survive downsampling. Lanczos's negative lobes also touch excluded content.
+            hp = resize_image_to_bucket(hard.convert("F"), tuple(bucket_reso))
+            hp = cv2.resize((hp != 0).astype(np.float32), (int(latent_hw[1]), int(latent_hw[0])),
+                            interpolation=cv2.INTER_AREA)
+            out[hp > 0] = -np.inf
     if len(_MEMO) > 4096:
         _MEMO.clear()
     _MEMO[key] = out
@@ -303,7 +407,7 @@ _REPORTS = {}
 def folder_report(folders, image_exts):
     """Masked training's readout for the training folder(s): {"with": pictures that have a mask, "total": pictures,
     "bad": ["photo-masklabel.png: why", ...] (masks that won't be used)}. Kept until a folder or a mask changes."""
-    out = {"with": 0, "total": 0, "bad": []}
+    out = {"with": 0, "total": 0, "bad": [], "skipped": 0, "strict_bad": []}
     exts = {e.lower() for e in image_exts}
     for folder in folders:
         if not folder or not os.path.isdir(folder):
@@ -317,7 +421,7 @@ def folder_report(folders, image_exts):
         except OSError:                               # a file went while the folder was read: the next look gets it
             continue
         if key not in _REPORTS:
-            bad = []
+            bad, skipped, strict_bad = [], 0, []
             for n, m in found.items():
                 if not m:
                     continue
@@ -330,12 +434,22 @@ def folder_report(folders, image_exts):
                 except Exception:
                     why = "its picture can't be read"
                 if why:
-                    bad.append(f"{os.path.basename(m)}: {why}")
+                    message = f"{os.path.basename(m)}: {why}"
+                    bad.append(message)
+                    try:
+                        if recipe_mask(m) or requires_masked_training(m):
+                            strict_bad.append(message)
+                    except OSError:
+                        pass
+                elif recipe_mask_empty(m):
+                    skipped += 1
             if len(_REPORTS) > 64:
                 _REPORTS.clear()
-            _REPORTS[key] = (sum(1 for m in found.values() if m) - len(bad), sorted(bad))
-        good, bad = _REPORTS[key]
+            _REPORTS[key] = (sum(1 for m in found.values() if m) - len(bad), sorted(bad), skipped, sorted(strict_bad))
+        good, bad, skipped, strict_bad = _REPORTS[key]
         out["with"] += good
         out["total"] += len(pics)
         out["bad"] += bad
+        out["skipped"] += skipped
+        out["strict_bad"] += strict_bad
     return out

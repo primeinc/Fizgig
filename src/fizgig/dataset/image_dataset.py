@@ -26,7 +26,8 @@ import cv2
 
 from fizgig.dataset import compact_text
 from fizgig.dataset.masks import (SEG_AREAS, element_map, face_box, folder_names, is_mask_file, load_element,
-                                  load_face, load_mask, mask_for_stem, mask_problem)
+                                  load_face, load_mask, mask_for_stem, mask_problem, recipe_mask, recipe_mask_empty,
+                                  requires_masked_training, strict_mask_paths)
 from fizgig.utils.safetensors import mem_eff_save_file, MemoryEfficientSafeOpen
 from fizgig.training.metadata import (ARCHITECTURE_KLEIN_9B, ARCHITECTURE_KLEIN_9B_FULL,
                                       ARCHITECTURE_MINIMAX)
@@ -702,6 +703,8 @@ class BucketBatchManager:
                     bw, bh = it.bucket_size
                     if abs(bw / lw - bh / lh) < 1e-6:           # the latent is the bucket's grid, the right way round
                         m = load_mask(it.mask_path, it.original_size, it.bucket_size, (lh, lw))
+                    if getattr(it, "strict_mask", False) and (m is None or not requires_masked_training(it.mask_path)):
+                        raise ValueError(f"{it.mask_path}: hard exclusion disappeared or does not match the latent grid; regenerate masks.")
                 masks.append(torch.from_numpy(m)[None] if m is not None else torch.ones(1, *lat.shape[-2:]))
             batch_tensor_data["loss_mask"] = masks
         # Boost the face: each item's face oval on its latent's grid (zeros without a face)
@@ -1419,6 +1422,12 @@ class ImageDataset(torch.utils.data.Dataset):
 
         latent_cache_files = glob.glob(os.path.join(glob.escape(self.cache_directory), f"*_{self.architecture}.safetensors"))
 
+        if not self.loss_masks or self.is_reg:
+            strict = strict_mask_paths([self.mask_directory or self.image_directory], IMAGE_EXTENSIONS)
+            if strict:
+                raise ValueError(f"{strict[0]} contains hard exclusions or an explicit skip; "
+                                 "enable masked training and use the folder as subject data, not regularisation data.")
+
         # The training set is built from CACHE files, not from the image folder — so stale cache
         # entries get silently TRAINED ON: an image deleted from the dataset lingers as its cache,
         # and a cache directory shared across datasets mixes the previous dataset straight into
@@ -1505,6 +1514,13 @@ class ImageDataset(torch.utils.data.Dataset):
                 multi_items += bool(_alts)
                 multi_lines += 1 + len(_alts)
             _mdir = self.mask_directory or self.image_directory
+            # A separate mask directory may contain only mask files, not the corresponding pictures.
+            if _mdir and (not self.loss_masks or self.is_reg):
+                if _mask_names is None:
+                    _mask_names = folder_names(_mdir)
+                strict_path = mask_for_stem(_mdir, item_key, _mask_names)
+                if strict_path and requires_masked_training(strict_path):
+                    raise ValueError(f"{strict_path}: enable masked training and use this as subject data.")
             # a regularisation set's pictures train whole and plain: no mask, no Boost the face (an anchor for the kind
             # of thing they show, not a subject)
             if (self.loss_masks or (self.side_by_side_masks and item_key.startswith(SIDE_BY_SIDE))) and _mdir \
@@ -1517,7 +1533,21 @@ class ImageDataset(torch.utils.data.Dataset):
                     _pic = next((os.path.join(_mdir, _mask_names[n]) for n in
                                  (item_key.lower() + e.lower() for e in IMAGE_EXTENSIONS) if n in _mask_names), None)
                     _why = mask_problem(item_info.mask_path, image_size, _pic)
+                    item_info.strict_mask = requires_masked_training(item_info.mask_path)
+                    if not _why and recipe_mask_empty(item_info.mask_path):
+                        logger.info("[masks] %s has an explicit empty mask; skipping this picture", item_key)
+                        continue
+                    if not _why and item_info.strict_mask:
+                        factor = LATENT_SPATIAL_FACTOR.get(self.architecture) or getattr(self.family, "spatial_factor", None)
+                        if factor:
+                            bw, bh = bucket_reso
+                            projected = load_mask(item_info.mask_path, image_size, bucket_reso, (bh // factor, bw // factor))
+                            if projected is not None and np.isneginf(projected).all():
+                                logger.info("[masks] %s has no trainable latent cells; skipping this picture", item_key)
+                                continue
                     if _why:
+                        if item_info.strict_mask or (_why != "can't be read" and recipe_mask(item_info.mask_path)):
+                            raise ValueError(f"{item_info.mask_path}: {_why}; regenerate the weighted mask before training")
                         misfit_masks.append(f"{os.path.basename(item_info.mask_path)} ({_why})")
                         item_info.mask_path = None              # its picture trains unmasked, and the log says so
                 masked_items += bool(item_info.mask_path)

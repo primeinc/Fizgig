@@ -169,6 +169,13 @@ def test_batch_plan_note_asks_what_start_sends(tmp_path):
     assert "drops to 4-bit NF4 (batch 1: int8)" in batch_plan.note(None, ("int8", 0, 15.0), ("nf4", 0, 15.0), 2)
 
 
+def _mask_variants(mask):
+    hard = mask.clone()
+    hard[0, :, :2, :2] = -torch.inf
+    hard[1] = -torch.inf  # one fully excluded picture in a mixed batch
+    return None, mask, hard
+
+
 def _driver_parity(drv, dit, lat, conds, mask, autocast=None):
     """The batched loss against the mean of the pictures' own, from the same generator - and each picture's loss in
     the batch ("per", what the loss watch weighs and records) against its own step's, its t against its own."""
@@ -182,6 +189,8 @@ def _driver_parity(drv, dit, lat, conds, mask, autocast=None):
                for i in range(len(conds))]
     s = sum(float(l) for l, _ in one)
     per = [float(x) for x in info["per"]]
+    if mask is not None and mask[1].isneginf().all():
+        assert per[1] == 0.0 and float(one[1][0]) == 0.0
     assert len(per) == len(one) and abs(sum(per) / len(per) - float(b)) <= 1e-6 * abs(float(b))
     for p, (l, i1), t in zip(per, one, info["ts"]):
         assert abs(p - float(l)) <= 5e-3 * abs(float(l)), (p, float(l))
@@ -202,7 +211,7 @@ def test_fibo_batch_matches_one_at_a_time():
     conds = [{"tokens": torch.randn(1, 1, 6, n, 24, generator=g), "mask": torch.ones(1, 1, n, dtype=torch.bool)}
              for n in (5, 11, 3)]                       # three gist counts: the batch pads the gist tokens too
     lat = torch.randn(3, 32, 8, 8, generator=g)
-    for mask in (None, torch.rand(3, 1, 8, 8, generator=g)):
+    for mask in _mask_variants(torch.rand(3, 1, 8, 8, generator=g)):
         b, s = _driver_parity(drv, dit, lat, conds, mask)
         assert abs(b - s) <= 1e-5 * abs(s), (mask is None, b, s)
 
@@ -219,7 +228,7 @@ def test_flux3_batch_matches_one_at_a_time(monkeypatch):
     g = torch.Generator().manual_seed(1)
     conds = [{"tokens": torch.randn(1, n, 24, generator=g)} for n in (5, 11, 3)]
     lat = torch.randn(3, 128, 4, 6, generator=g)
-    for mask in (None, torch.rand(3, 1, 4, 6, generator=g)):
+    for mask in _mask_variants(torch.rand(3, 1, 4, 6, generator=g)):
         b, s = _driver_parity(drv, dit, lat, conds, mask, autocast=torch.bfloat16)
         assert abs(b - s) <= 1e-5 * abs(s), (mask is None, b, s)
 
@@ -239,7 +248,7 @@ def test_h3_batch_matches_one_at_a_time(monkeypatch):
     g = torch.Generator().manual_seed(1)
     conds = [{"hidden_states": torch.randn(1, n, 24, generator=g)} for n in (5, 11, 3)]
     lat = torch.randn(3, 24, 8, 6, generator=g)
-    for mask in (None, torch.rand(3, 1, 8, 6, generator=g)):
+    for mask in _mask_variants(torch.rand(3, 1, 8, 6, generator=g)):
         torch.manual_seed(5)
         with torch.no_grad():
             b, info = drv.training_loss_batch(dit, lat, drv.stack_conds(conds), torch.Generator().manual_seed(7),
@@ -250,6 +259,8 @@ def test_h3_batch_matches_one_at_a_time(monkeypatch):
             one = [float(drv.training_loss(dit, lat[i:i + 1], conds[i], g7,
                                            loss_mask=None if mask is None else mask[i:i + 1])[0]) for i in range(3)]
         s = sum(one) / 3
+        if mask is not None and mask[1].isneginf().all():
+            assert info["per_raw"][1] == 0.0 and one[1] == 0.0
         assert abs(float(b) - s) <= 1e-5 * abs(s), (mask is None, float(b), s)
         for p, o in zip(info["per_raw"], one):           # each picture's own loss, as the loss watch records it
             assert abs(p - o) <= 1e-5 * abs(o), (p, o)
@@ -282,7 +293,7 @@ def test_krea2_batch_matches_one_at_a_time(monkeypatch):
         m[0, -2:] = True
         conds.append({"hidden_states": torch.randn(1, 20, 3, 24, generator=g), "attention_mask": m})
     lat = torch.randn(3, 16, 8, 8, generator=g)
-    for mask in (None, torch.rand(3, 1, 8, 8, generator=g)):
+    for mask in _mask_variants(torch.rand(3, 1, 8, 8, generator=g)):
         b, s = _driver_parity(drv, dit, lat, conds, mask)
         assert abs(b - s) <= 1e-5 * abs(s), (mask is None, b, s)
 
@@ -403,7 +414,7 @@ def test_moss_batch_runs_each_picture_alone():
     conds = [{"hidden_states": torch.randn(1, n, 24, generator=g)} for n in (5, 9, 3)]
     assert "items" in drv.stack_conds(conds)
     lat = torch.randn(3, 8, 4, 6, generator=g)
-    for mask in (None, torch.rand(3, 1, 4, 6, generator=g)):
+    for mask in _mask_variants(torch.rand(3, 1, 4, 6, generator=g)):
         b, s = _driver_parity(drv, dit, lat, conds, mask)
         assert abs(b - s) <= 1e-5 * abs(s), (mask is None, b, s)
 

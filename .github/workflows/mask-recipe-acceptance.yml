@@ -1,0 +1,87 @@
+name: Mask recipe acceptance
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src/fizgig/dataset/mask_recipe.py'
+      - 'src/fizgig/dataset/sammask.py'
+      - 'src/fizgig/dataset/masks.py'
+      - 'src/fizgig/dataset/prep.py'
+      - 'src/fizgig/dataset/image_dataset.py'
+      - 'src/fizgig/dataset/detail_crops.py'
+      - 'src/fizgig/families/driver.py'
+      - 'src/fizgig/families/train.py'
+      - 'src/fizgig/families/multi_person.py'
+      - 'src/fizgig/training/ema.py'
+      - 'checks/test_ema_offload.py'
+      - 'checks/test_isolation_masks.py'
+      - 'checks/test_detail_crops_refresh.py'
+      - 'src/fizgig/minimax/**'
+      - 'checks/test_minimax_masks.py'
+      - 'checks/test_batch_training.py'
+      - 'src/fizgig/web/prep_jobs.py'
+      - 'src/fizgig/web/server.py'
+      - 'src/fizgig/web/static/**'
+      - 'checks/test_mask_recipes.py'
+      - 'checks/test_sammask.py'
+      - 'checks/test_masks.py'
+      - 'checks/test_clips_only_masks.py'
+      - 'checks/mask_recipe_acceptance.py'
+      - 'checks/mask_recipe_real_checkpoint.py'
+      - 'src/fizgig/sam3/**'
+      - '.github/workflows/mask-recipe-acceptance.yml'
+permissions:
+  contents: read
+concurrency:
+  group: mask-recipe-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU and browser dependencies
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt playwright==1.57.0
+          python -m playwright install --with-deps chromium
+      - name: Focused mask and batch training contracts
+        run: python -m pytest -q checks/test_mask_recipes.py checks/test_minimax_masks.py checks/test_batch_training.py checks/test_detail_crops_refresh.py checks/test_isolation_masks.py checks/test_ema_offload.py checks/test_sammask.py checks/test_masks.py checks/test_clips_only_masks.py
+      - name: Weighted masks and redaction through the production browser
+        run: python -u checks/mask_recipe_acceptance.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mask-recipe-evidence
+          path: mask-recipe-evidence/
+          if-no-files-found: warn
+  checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install CPU inference dependencies
+        run: |
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          pip install -r checks/requirements.txt scipy
+      - name: Real SAM 3.1 detection, weighted reuse, redacted pixels
+        run: python -u checks/mask_recipe_real_checkpoint.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mask-real-evidence
+          path: |
+            mask-real-evidence/*.png
+            mask-real-evidence/results.json
+          if-no-files-found: warn

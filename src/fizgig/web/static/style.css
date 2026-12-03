@@ -3322,3 +3322,16 @@ label[title]:has(.tip-mark) { cursor: help; }
 /* the logs resize by dragging; app.js remembers the height */
 .console-terminal { resize: vertical; overflow: auto; min-height: 120px; max-height: none; flex-shrink: 0; }
 .console-terminal:empty { height: 0 !important; min-height: 0; resize: none; }
+
+/* Weighted mask recipes: use the existing field/button styles, wrap comfortably on a phone. */
+.mask-recipe-group { margin: 12px 0; display: grid; gap: 6px; }
+.mask-recipe-rows { display: grid; gap: 6px; }
+.mask-recipe-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.mask-recipe-prompt { flex: 1 1 130px; min-width: 80px; }
+.mask-recipe-slider { flex: 1 1 125px; display: flex; align-items: center; gap: 5px; min-width: 95px; }
+.mask-recipe-slider input { flex: 1; min-width: 55px; width: 100%; }
+.mask-recipe-strength { min-width: 3.2em; text-align: right; font-variant-numeric: tabular-nums; }
+.mask-recipe-row button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#maskRedactPadding { max-width: 80px; }
+.mask-sam-shot details { text-align: left; max-width: 100%; overflow-wrap: anywhere; }
+#maskRedactedOutput { overflow-wrap: anywhere; }

@@ -4211,12 +4211,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json({"error": "no mask"}, 404) if data is None else self._send(200, data, "image/png")
             except ValueError as e:
                 return self.json({"error": str(e)}, 400)
+        if path == "/api/masks/presets":
+            from fizgig.dataset import mask_recipe
+            return self.json({"presets": mask_recipe.presets()})
         if path == "/api/masks/info":              # Image Prep's Make masks card: what's there for this folder
-            from fizgig.dataset import automask
+            from fizgig.dataset import automask, mask_recipe
             folder = (qs.get("folder") or [""])[0]
             pics = automask.pictures(folder) if folder and os.path.isdir(folder) else []
             have = sum(1 for p in pics if mask_for_stem(folder, os.path.splitext(os.path.basename(p))[0]))
-            return self.json({"kinds": automask.KINDS, "available": automask.available(),
+            recipe, recipe_error = None, ""
+            if folder and os.path.isdir(folder):
+                try:
+                    recipe = mask_recipe.read_recipe(folder)
+                except (OSError, ValueError) as e:
+                    recipe_error = str(e)
+            job = prep_jobs.status()
+            return self.json({"recipe": recipe, "recipe_error": recipe_error, "presets": mask_recipe.presets(),
+                              "redacted": mask_recipe.redaction_info(folder) if folder and os.path.isdir(folder) else None,
+                              "output_folder": job.get("output_folder", "") if job["folder"] == folder else "",
+                              "kinds": automask.KINDS, "available": automask.available(),
                               "model_here": os.path.isfile(automask.model_path(user_data.MODELS_DIR)),
                               "model_mb": automask.MODEL_MB, "pictures": len(pics), "with_mask": have,
                               "baselines": bool(prep_jobs.look_baselines(folder)) if folder else False,
@@ -5631,30 +5644,51 @@ class Handler(BaseHTTPRequestHandler):
                     logger.exception("SAM click")
                     return self.json({"error": f"SAM 3.1 couldn't run: {type(e).__name__}: {e}"}, 400)
                 return self.json({"ok": True, "png": "data:image/png;base64," + base64.b64encode(png).decode()})
-            if path == "/api/masks/sam_preview":    # the first two pictures with their SAM masks, nothing written
-                from fizgig.dataset import sammask
+            if path in ("/api/masks/recipe", "/api/masks/preset/save", "/api/masks/preset/load", "/api/masks/preset/delete"):
+                from fizgig.dataset import mask_recipe
+                try:
+                    if path == "/api/masks/recipe":
+                        recipe = mask_recipe.save_recipe(str(b.get("folder") or ""), b.get("recipe"))
+                        return self.json({"ok": True, "recipe": recipe})
+                    if path == "/api/masks/preset/load":
+                        return self.json({"ok": True, "recipe": mask_recipe.load_preset(b.get("name"))})
+                    if path == "/api/masks/preset/delete":
+                        mask_recipe.delete_preset(b.get("name"))
+                    elif not mask_recipe.save_preset(b.get("name"), b.get("recipe"), bool(b.get("overwrite"))):
+                        return self.json({"exists": True})
+                    return self.json({"ok": True, "presets": mask_recipe.presets()})
+                except (ValueError, OSError) as e:
+                    return self.json({"error": str(e)}, 400)
+            if path == "/api/masks/sam_preview":
+                from fizgig.dataset import sammask, mask_recipe
                 import base64
                 import io
                 folder, where = str(b.get("folder") or ""), _sam_info()["path"]
                 if not where:
                     return self.json({"error": "SAM 3.1 isn't here yet: press Download first."}, 400)
-                include, exclude = sammask.split_words(b.get("include")), sammask.split_words(b.get("exclude"))
-                captions.unload()
-                if not include:
-                    return self.json({"error": "Type what the masks should show in Mask these (e.g. person)."}, 400)
+                if not os.path.isdir(folder):
+                    return self.json({"error": "Choose the training folder first."}, 400)
                 try:
-                    shots, fresh = sammask.preview(folder, include, exclude, where, shown=b.get("shown") or [])
+                    mask_recipe.require_source(folder)
+                    recipe = mask_recipe.normalize(b.get("recipe") or {"include": b.get("include"), "exclude": b.get("exclude")})
+                    if not mask_recipe.prompts(recipe):
+                        raise ValueError("Add at least one mask or redaction prompt.")
+                    captions.unload()
+                    subject, detector = prep_jobs.mask_subject_context(folder, recipe["subject_only"])
+                    shots, fresh = sammask.preview_recipe(folder, recipe, where, shown=b.get("shown") or [],
+                                                          names=b.get("names"), view=b.get("view") or "combined",
+                                                          kind=b.get("kind"), index=b.get("index"),
+                                                          subject=subject, detector=detector)
                 except ValueError as e:
                     return self.json({"error": str(e)}, 400)
                 except Exception as e:
                     logger.exception("SAM preview")
                     return self.json({"error": f"SAM 3.1 couldn't run: {type(e).__name__}: {e}"}, 400)
                 pics = []
-                for name, pic, cover in shots:
+                for shot in shots:
                     buf = io.BytesIO()
-                    pic.save(buf, "JPEG", quality=88)
-                    pics.append({"name": name, "cover": round(cover, 3),
-                                 "src": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()})
+                    shot.pop("image").save(buf, "PNG")
+                    pics.append({**shot, "src": "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()})
                 return self.json({"ok": True, "pictures": pics, "fresh": fresh, "of": len(sammask.pictures(folder))})
             if path == "/api/dupes/status":           # the duplicate groups at a strictness (re-grouped, not re-scanned)
                 try:
@@ -5698,13 +5732,22 @@ class Handler(BaseHTTPRequestHandler):
                     if path == "/api/masks/make":
                         captions.unload()
                         sam = None
-                        if b.get("sam"):
-                            from fizgig.dataset import sammask
-                            sam = {"path": _sam_info()["path"], "include": sammask.split_words(b.get("include")),
-                                   "exclude": sammask.split_words(b.get("exclude"))}
-                        return self.json(prep_jobs.start_masks(folder, str(b.get("kind") or ""),
-                                                               bool(b.get("subject_only")), bool(b.get("overwrite")),
-                                                               sam=sam))
+                        from fizgig.dataset import mask_recipe
+                        mask_recipe.require_source(folder)
+                        recipe = b.get("recipe")
+                        if recipe is not None:
+                            recipe = mask_recipe.normalize(recipe)
+                            kind = recipe["person_kind"]
+                            subject_only = recipe["subject_only"]
+                            if recipe["method"] == "sam3.1":
+                                sam = {"path": _sam_info()["path"], "recipe": recipe}
+                            mask_recipe.save_recipe(folder, recipe)
+                        else:
+                            kind, subject_only = str(b.get("kind") or ""), bool(b.get("subject_only"))
+                            if b.get("sam"):
+                                sam = {"path": _sam_info()["path"], "include": b.get("include"),
+                                       "exclude": b.get("exclude")}
+                        return self.json(prep_jobs.start_masks(folder, kind, subject_only, bool(b.get("overwrite")), sam=sam))
                     return self.json(prep_jobs.look_move(folder, b.get("paths") or [],
                                                          captions.caption_ext(b.get("ext"))))
                 except ValueError as e:

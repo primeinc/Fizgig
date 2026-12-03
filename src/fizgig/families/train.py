@@ -1489,7 +1489,7 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
             w = mask_weight(m.to(device).float(), mask_floor)
         if f is not None:                    # the face: x face_weight over its oval (0 = not at all), on top of the mask
             f = 1.0 + (float(face_weight) - 1.0) * f.to(device).float()
-            w = f if w is None else w * f
+            w = f if w is None else (w.clamp_min(0) * f).masked_fill(w.isneginf(), -float("inf"))
         return w
     if slider_pairs:
         shared = _pair_slider_caption(user_config)
@@ -1812,11 +1812,15 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
 
     def dop_cond_for(batch, cond):
         """This item's conditioning with its trigger-free text, or None when the item has no DOP pass (no trigger,
-        an edit pair, sound only)."""
+        an edit pair, sound only, or a hard exclusion). DOP predicts in family-specific layouts and has no
+        spatial masking contract; skip its extra, unmasked preservation pass on such pictures."""
         keys = [str(k) for k in batch.get("item_te_paths") or []]
         if (not dop_cond or len(keys) != 1 or keys[0] not in dop_cond or any(k.startswith("latents_control_")
                                                                              for k in batch)
                 or bool(torch.as_tensor(batch.get("audio_only", False)).any())):
+            return None
+        mw = batch.get("loss_mask")
+        if torch.is_tensor(mw) and bool(mw.isneginf().any()):
             return None
         dc = dict(cond)
         for n, v in _load_dop_cond(dop_cond[keys[0]]).items():
@@ -3270,7 +3274,11 @@ def train_family(family, dit_path, dataset_config, output_dir, output_name, *, n
                         scheduler.step()       # the schedule stays where one GPU's would be
                     continue
                 share_now[0]["steps"] += 1
-            if watch.excluded(batch):          # two failed AI recaptions and still stuck: no forward, no loss
+            # An explicit skip edited during a run can reach the loader after dataset preparation.
+            # Do not run a zero-loss optimizer step (momentum or weight decay could still move weights).
+            _raw_mask = batch.get("loss_mask")
+            _all_hard = torch.is_tensor(_raw_mask) and bool(torch.isneginf(_raw_mask).all())
+            if _all_hard or watch.excluded(batch):          # no forward, no loss
                 recorder.drop(step=i)
                 global_step += 1
                 progress.update(1)

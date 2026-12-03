@@ -32,4 +32,5 @@ jobs:
           git fetch --no-tags --depth=1 https://github.com/shootthesound/Fizgig.git refs/heads/master
           python checks/upstream_signature_gate.py --upstream-ref FETCH_HEAD
       - name: Checks
+        if: ${{ !cancelled() }}
         run: python -m pytest checks -q
