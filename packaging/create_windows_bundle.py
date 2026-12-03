@@ -20,6 +20,18 @@ def run(*args, cwd=None):
     return subprocess.check_output(args, cwd=cwd, text=True).strip()
 
 
+def tracking(source):
+    """The built checkout must be on an update-capable local branch."""
+    try:
+        branch = run("git", "branch", "--show-current", cwd=source)
+        upstream = run("git", "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}", cwd=source)
+    except subprocess.CalledProcessError as exc:
+        raise RuntimeError("Installer checkout has no update-tracking upstream branch.") from exc
+    if not branch or upstream != f"origin/{branch}":
+        raise RuntimeError(f"Installer checkout tracks {upstream!r}, not origin/{branch}.")
+    return upstream
+
+
 def build(source, destination):
     source = Path(source).resolve()
     destination = Path(destination).resolve()
@@ -28,6 +40,7 @@ def build(source, destination):
     remote = run("git", "remote", "get-url", "origin", cwd=source)
     if remote != ORIGIN:
         raise RuntimeError(f"Unexpected Git remote: {remote}")
+    source_upstream = tracking(source)
     if run("git", "status", "--porcelain", cwd=source):
         raise RuntimeError("Source checkout must have no modifications.")
     config = (source / ".git" / "config").read_text(encoding="utf-8").lower()
@@ -66,6 +79,8 @@ def build(source, destination):
                 raise RuntimeError("Extracted Git commit differs from input.")
             if run("git", "remote", "get-url", "origin", cwd=checkout) != ORIGIN:
                 raise RuntimeError("Extracted installer cannot update from maintained fork.")
+            if tracking(checkout) != source_upstream:
+                raise RuntimeError("Extracted checkout lost its update-tracking branch.")
     with destination.open("rb") as stream:
         sha256 = hashlib.file_digest(stream, "sha256").hexdigest()
     print(f"VERIFIED Windows install bundle: {destination.name} SHA256={sha256} files={len(members)}")

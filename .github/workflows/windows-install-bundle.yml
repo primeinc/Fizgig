@@ -34,7 +34,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Bundle verification failed" }
       - uses: actions/upload-artifact@v4
         with:
-          name: Fizgig-Windows-Installer
+          name: ${{ github.ref_name == 'master' && 'Fizgig-Windows-Installer' || 'Fizgig-PR-Test-Installer' }}
           path: dist/Fizgig-Windows-Installer.zip
           if-no-files-found: error
           retention-days: 30

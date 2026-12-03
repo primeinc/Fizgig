@@ -25,6 +25,9 @@ def fixture(tmp_path):
         (src / rel).write_text("fixture", encoding="utf-8")
     git(src, "add", ".")
     git(src, "commit", "-m", "test fixture")
+    branch = git(src, "branch", "--show-current")
+    git(src, "update-ref", f"refs/remotes/origin/{branch}", git(src, "rev-parse", "HEAD"))
+    git(src, "branch", "--set-upstream-to", f"origin/{branch}")
     return src
 
 
@@ -56,3 +59,10 @@ def test_windows_bundle_rejects_symlink_to_files_outside_checkout(tmp_path):
     git(src, "commit", "-m", "symlink fixture")
     with pytest.raises(RuntimeError, match="symbolic link"):
         build(src, tmp_path / "unsafe.zip")
+
+
+def test_windows_bundle_rejects_untracked_update_branch(tmp_path):
+    src = fixture(tmp_path)
+    git(src, "branch", "--unset-upstream")
+    with pytest.raises(RuntimeError, match="upstream"):
+        build(src, tmp_path / "unupdatable.zip")
