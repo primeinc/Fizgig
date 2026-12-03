@@ -269,6 +269,20 @@ def test_corrupt_history_refuses_to_clear_or_remove_unarchived_results(q):
     assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/finished.mp4"]
 
 
+def test_failed_pairwise_retry_replaces_segment_in_original_attempt(q):
+    a = studio_queue.add({"family": "minimax"}, {"state": {"seed": 1}, "extra": {}},
+                         "A to B", context={"project_id": "p", "run_id": "r",
+                         "strategy": "pairwise", "segment": "A to B",
+                         "segment_index": "0", "segment_count": "2"})
+    studio_queue.job_ended(a["id"], False, error="out of memory")
+    redo = studio_queue.rerun(a["id"])
+    assert redo["id"] != a["id"]
+    assert redo["context"]["run_id"] == "r"
+    assert redo["context"]["segment_index"] == "0"
+    assert redo["context"]["retry_of"] == a["id"]
+    assert studio_queue.history(item_id=a["id"])["item"]["status"] == "failed"
+
+
 def test_history_rerun_has_independent_attempt_and_retains_original(q):
     item = studio_queue.add({"family": "klein"}, {"state": {"seed": 3}, "extra": {}}, "run",
                             context={"project_id": "p", "run_id": "old"})

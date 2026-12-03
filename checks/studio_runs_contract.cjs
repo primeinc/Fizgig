@@ -5,10 +5,10 @@ async function run(source){
   const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
   const jobs=[
     {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
-      context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise",segment:"A to B"},
+      context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise",segment:"B to C",segment_index:"1",segment_count:"2"},
       paths:["/out/one_original.mp4","/out/one_tweaked.mp4"],metrics:{render_seconds:14}},
     {id:"j2",label:"Transition A to B",status:"failed",model:"H3",seed:43,queued_at:"2026-12-03 00:00",queued_ts:20,
-      context:{project_id:"p1",project_name:"Sequence one",run_id:"r2",strategy:"continuation",segment:"A to B"},
+      context:{project_id:"p1",project_name:"Sequence one",run_id:"r2",strategy:"continuation",segment:"A to B",segment_index:"0",segment_count:"2"},
       paths:["/out/two.mp4"],error:"render failed"},
     {id:"j3",label:"Studio still",status:"waiting",model:"Klein",queued_at:"2026-12-02 20:00",queued_ts:10,
       context:{},paths:[]}

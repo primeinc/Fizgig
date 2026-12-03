@@ -18,7 +18,8 @@ def recorded(monkeypatch, tmp_path):
             "id": f"part{i}", "status": "done", "label": f"{i} to {i+1}",
             "paths": [str(file)], "queued_ts": i + 1,
             "context": {"project_id": "sequence-one", "project_name": "Example",
-                        "run_id": "attempt-one", "strategy": "pairwise", "segment": str(i)},
+                        "run_id": "attempt-one", "strategy": "pairwise", "segment": str(i),
+                        "segment_index": str(i), "segment_count": "3"},
             "render": {"state": {"seed": i + 1}, "extra": {"video": {"frames": 22, "sound": False}}},
         }
 
@@ -46,9 +47,15 @@ def test_assembly_accepts_only_same_project_attempt_chronologically(recorded):
     order = ["part0", "part1", "part2"]
     records, paths = studio_assembly._inputs(order, "tweaked")
     assert [r["id"] for r in records] == order
+    with pytest.raises(ValueError, match="complete"):
+        studio_assembly._inputs(order[:2], "tweaked")
     assert all(Path(p).is_file() for p in paths)
     with pytest.raises(ValueError, match="chronological"):
         studio_assembly._inputs(order[::-1], "tweaked")
+    rows["part2"]["context"]["segment_index"] = "0"
+    with pytest.raises(ValueError, match="complete"):
+        studio_assembly._inputs(order, "tweaked")
+    rows["part2"]["context"]["segment_index"] = "2"
     with pytest.raises(ValueError, match="distinct"):
         studio_assembly._inputs(["part0", "part0"], "tweaked")
     with pytest.raises(ValueError, match="not uniquely"):

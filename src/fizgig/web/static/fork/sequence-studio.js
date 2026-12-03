@@ -359,7 +359,7 @@
   async function submit(only){
     if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue"),runId=uid();
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
-      for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label}});
+      for(const [index,j] of jobs.entries()){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label,segment_index:String(index),segment_count:String(jobs.length)}});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
         p.jobs.push({id:r.id,runId,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
       }say(jobs.length+" real Studio job(s) queued.");

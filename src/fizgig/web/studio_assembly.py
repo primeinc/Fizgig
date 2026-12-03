@@ -80,8 +80,24 @@ def _inputs(ids, variant):
     expected = {(r["context"]["project_id"], r["context"]["run_id"]) for r in rows}
     if len(expected) != 1:
         raise ValueError("Select only one Sequence project and rendering attempt.")
-    if rows != sorted(rows, key=lambda r: float(r.get("queued_ts") or 0)):
-        raise ValueError("Select pairwise segments in their original chronological submission order.")
+    # New submissions explicitly identify all required segments, so a subset
+    # must not masquerade as a complete reconstructed sequence.
+    numbered = [r for r in rows if "segment_index" in (r.get("context") or {})]
+    if numbered:
+        if len(numbered) != len(rows):
+            raise ValueError("Cannot mix numbered and legacy pairwise segments.")
+        try:
+            totals = {int(r["context"]["segment_count"]) for r in rows}
+            indices = [int(r["context"]["segment_index"]) for r in rows]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Invalid pairwise segment index/count.") from exc
+        if len(totals) != 1 or not 2 <= next(iter(totals)) <= 50 or (
+                len(rows) != next(iter(totals)) or set(indices) != set(range(len(rows)))):
+            raise ValueError("A complete, one-per-transition set of pairwise clips is required.")
+        if indices != sorted(indices):
+            raise ValueError("Select pairwise segments in chronological index order.")
+    elif rows != sorted(rows, key=lambda r: float(r.get("queued_ts") or 0)):
+        raise ValueError("Select legacy pairwise segments in chronological submission order.")
     if len(set(paths)) != len(paths):
         raise ValueError("Assembly contains a repeated saved media file.")
     return rows, paths

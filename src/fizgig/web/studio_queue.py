@@ -121,7 +121,14 @@ def rerun(item_id):
         label, lora, model = src.get("label"), src.get("lora"), src.get("model")
         context = dict(src.get("context") or {})
         context["retry_of"] = item_id
-        context["run_id"] = uuid.uuid4().hex[:12]
+        # A failed pairwise segment is a replacement inside its original
+        # reconstruction attempt; completed rerenders are new attempts.
+        repairing_segment = (src["status"] in ("failed", "removed") and
+                             context.get("strategy") == "pairwise" and
+                             context.get("segment_index") is not None and
+                             context.get("segment_count") is not None)
+        if not repairing_segment:
+            context["run_id"] = uuid.uuid4().hex[:12]
     return add(load, render, label, lora, model, context)
 
 
@@ -184,7 +191,8 @@ def add(load, render, label, lora="", model="", context=None):
         raise ValueError("Not a Studio render.")
     if context is not None and not isinstance(context, dict):
         raise ValueError("Invalid render history context.")
-    allowed = ("project_id", "project_name", "run_id", "strategy", "segment", "retry_of")
+    allowed = ("project_id", "project_name", "run_id", "strategy", "segment",
+               "segment_index", "segment_count", "retry_of")
     context = {k: str((context or {}).get(k) or "")[:200] for k in allowed if (context or {}).get(k)}
     item = {"id": uuid.uuid4().hex[:10], "load": load, "render": render, "label": str(label or "")[:200],
             "lora": str(lora or ""), "model": str(model or ""), "status": "waiting", "paths": [], "error": "",

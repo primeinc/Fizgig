@@ -80,9 +80,23 @@
     host.append(start);return host;
   }
   function assemblyChooser(jobs){
-    const sources=jobs.filter(j=>j.kind!=="assembly");
-    if(sources.length<2||sources.length>50||sources.some(j=>j.status!=="done"||(j.context||{}).strategy!=="pairwise"))
-      return null;
+    const all=jobs.filter(j=>j.kind!=="assembly");
+    const numbered=all.length>=2&&all.every(j=>j.context?.segment_index!=null&&j.context?.segment_count!=null);
+    let groups;
+    if(numbered){
+      const totals=new Set(all.map(j=>Number(j.context.segment_count)));
+      if(totals.size!==1)return null;
+      const count=[...totals][0];
+      if(!Number.isSafeInteger(count)||count<2||count>50)return null;
+      groups=Array.from({length:count},(_,index)=>all.filter(j=>j.status==="done"&&
+        (j.context||{}).strategy==="pairwise"&&Number(j.context.segment_index)===index)
+        .sort((a,b)=>(b.queued_ts||0)-(a.queued_ts||0)));
+      if(groups.some(g=>!g.length))return null;
+    }else{
+      if(all.length<2||all.length>50||all.some(j=>j.status!=="done"||(j.context||{}).strategy!=="pairwise"))return null;
+      groups=all.slice().sort((a,b)=>(a.queued_ts||0)-(b.queued_ts||0)).map(j=>[j]);
+    }
+    const sources=groups.map(g=>g[0]);
     const parent=el("div",{class:"studio-run-assembly"}),btn=button("Assemble final pairwise video…",()=>{
       const variant=el("select",{class:"w-combo"},
         el("option",{value:"tweaked",text:"Tweaked clips (native Sequence default)"}),
@@ -96,15 +110,24 @@
       const info=el("p",{class:"seq-note",text:"All source clips are always retained. "+
         "Assembly reencodes the final video, never rewrites the original clips. "+
         "Incompatible dimensions or missing audio in Keep audio mode are reported, not silently changed."});
+      const versions=new Map();
+      const picker=el("div",{class:"studio-runs-versions"});
+      groups.forEach((options,index)=>{
+        if(options.length<2)return;
+        const select=el("select",{class:"w-combo"},
+          ...options.map(j=>el("option",{value:j.id,text:label(j)+" · "+j.id})));
+        select.value=options[0].id;versions.set(index,select);
+        picker.append(note("Transition "+(index+1)+": choose the version to assemble"),select);
+      });
       const feedback=el("div",{class:"field-hint",role:"status"}),progress=el("progress",{max:1});
       progress.removeAttribute("value");progress.hidden=true;
       const start=button("Assemble",async()=>{
         if(!audio.value){feedback.textContent="Select how sound should be handled.";return;}
         start.disabled=true;
         try{
-          const byTime=sources.slice().sort((a,b)=>(a.queued_ts||0)-(b.queued_ts||0));
+          const chosen=groups.map((options,index)=>options.find(j=>j.id===(versions.get(index)?.value||options[0].id)));
           const result=await api("/api/studio/assemble",{
-            ids:byTime.map(j=>j.id),variant:variant.value,audio:audio.value});
+            ids:chosen.map(j=>j.id),variant:variant.value,audio:audio.value});
           if(!result.task?.id)throw Error(result.error||"Assembly not accepted.");
           progress.hidden=false;feedback.textContent="Assembly started. Reading actual FFmpeg progress…";
           const id=result.task.id;
@@ -136,7 +159,7 @@
         }catch(e){feedback.textContent="Cannot assemble: "+e.message;start.disabled=false;}
       });
       parent.replaceChildren(el("div",{class:"studio-runs-assemble-form"},
-        note("Output variant"),variant,note("Sound"),audio,info,progress,feedback,
+        note("Output variant"),variant,note("Sound"),audio,info,picker,progress,feedback,
         start,button("Cancel setup",()=>parent.replaceChildren(btn))));
     });
     parent.append(btn);return parent;
