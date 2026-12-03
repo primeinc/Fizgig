@@ -3235,6 +3235,12 @@ def save_chunk(folder, name, rfile, length, offset, total, single=False, mtime=N
         final = os.path.join(dest, name)
         if into and os.path.exists(final):
             _cleanup_completed_training_parts(dest, name)
+            # This request owns tmp's lock; the sweep deliberately skips it.
+            # Discard its losing bytes here so a resumed partial cannot leak.
+            try:
+                os.remove(tmp)
+            except FileNotFoundError:
+                pass
             raise ValueError(f"{name}: the training folder already has a file of that name - rename it to add it.")
         have = os.path.getsize(tmp) if os.path.isfile(tmp) else 0
         if offset != (0 if offset == 0 else have):
