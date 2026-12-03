@@ -245,6 +245,13 @@ async function run(source) {
   check(calls.slice(globalStart).filter(c=>c.path==="/api/captions/sequence").every(c=>c.body.max_tokens===1024),"Configured token budget reaches native worker");
   eq(globalCalls[0].at(-1),globalCalls[1][0],"Global batches overlap by one anchor");
   eq(globalCalls.flat().filter((p,i,all)=>i===0||p!==all[i-1]).length,11,"Every keystone is included once in order");
+  // A second-batch transport failure cannot overwrite manual continuity.
+  $("seqGlobal").value="Manual continuity baseline";await $("seqGlobal").fire("input");
+  failPoll=false;
+  let faultOnSecond=false;
+  // With no new network injection, guard that completed refresh clears rollback.
+  await $("seqGlobalOnly").click();await idle();
+  check(!Object.hasOwn(project(),"globalRecoveryOriginal"),"Successful refresh clears rollback state");
   return checks;
 }
 

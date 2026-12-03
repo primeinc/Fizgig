@@ -353,6 +353,16 @@
       if(!r.ok||!r.data.path)throw Error(r.data.error||"No upload path.");
       const a={id:uid(),name:f.name,path:r.data.path,caption:"",time:"",evidence:""};
       if(ref)p.refs.push(a);else{a.frame=p.anchors.length?p.anchors.at(-1).frame+21:0;p.frames=Math.max(p.frames,a.frame+1);p.anchors.push(a);}
+      // First keystone defaults to the closest native canvas aspect, where the
+      // browser can inspect the local source. Later uploads never undo manual edits.
+      if(!ref&&p.anchors.length===1&&L&&p.width===Number(L.size[0])&&p.height===Number(L.size[1])&&typeof createImageBitmap==="function"){
+        try{
+          const bitmap=await createImageBitmap(f);
+          const target=fitCanvas(bitmap.width/bitmap.height,L,p);
+          bitmap.close?.();
+          if(target)Object.assign(p,target);
+        }catch(_){/* Preserve existing canvas and allow manual Match aspect. */}
+      }
       count++;save();draw();
     }catch(e){failures.push(f.name+": "+e.message);}}say(count+" uploaded. "+failures.join("; "),!!failures.length);}
     finally{lock(false);meter("seqTaskProgress",0,1,false);draw();}
@@ -379,7 +389,10 @@
     if(busy)return;
     if(!tasks.length){say("Analysis already complete. Existing captions, transition prompts and manual edits were retained.");return;}
     if(p.pending){await recover();if(p.pending)return;}
-    lock(true,"caption");cancelled=false;let completed=0;meter("seqTaskProgress",0,tasks.length,true);
+    lock(true,"caption");cancelled=false;let completed=0, completedGlobals=0;
+    const totalGlobals=tasks.filter(t=>t.kind==="global").length, previousGlobal=p.global;
+    if(totalGlobals){p.globalRecoveryOriginal=previousGlobal;save();}
+    meter("seqTaskProgress",0,tasks.length,true);
     try{
       const st=await api("/api/studio/status"),q=await api("/api/studio/queue");
       if(st.state!=="idle"&&!st.rendering&&!st.worker_busy&&!q.job&&(!q.left||q.paused)){
@@ -388,12 +401,32 @@
         const r=await api("/api/captions/sequence",body(t));if(!r.id)throw Error(r.error||"Caption not accepted.");
         captionID=r.id;p.pending={id:r.id,kind:t.kind,anchor:t.a&&t.a.id,transition:t.id,append:!!t.append};save();
         if(cancelled)await cancelCurrent(r.id); // cancel requested while the POST was in flight
-        apply(p.pending,await wait(r.id));delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
+        apply(p.pending,await wait(r.id));if(t.kind==="global")completedGlobals++;
+        delete p.pending;captionID="";completed++;meter("seqTaskProgress",completed,tasks.length,true);save();draw();
       }say(cancelled?"Caption batch stopped.":"Caption batch finished.");
-    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";lock(false);if(cancelled||completed<tasks.length)meter("seqTaskProgress",0,1,false);draw();}
+    }catch(e){if(e.terminal){delete p.pending;save();}if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{
+      if(totalGlobals){
+        // A cancelled/interrupted multi-request refresh is never allowed to
+        // replace the user's prior continuity with half a generated answer.
+        if(completedGlobals<totalGlobals){
+          p.global=previousGlobal;
+          if(!p.pending||p.pending.kind!=="global")delete p.globalRecoveryOriginal;
+          say("Continuity refresh incomplete; previous continuity restored. Retry to regenerate every batch.",true);
+        }else delete p.globalRecoveryOriginal;
+        save();
+      }
+      captionID="";lock(false);if(cancelled||completed<tasks.length)meter("seqTaskProgress",0,1,false);draw();
+    }
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;cancelled=false;lock(true,"caption");captionID=t.id;
-    try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
+    try{
+      const response=await wait(t.id);
+      if(t.kind==="global"&&Object.hasOwn(p,"globalRecoveryOriginal")){
+        p.global=p.globalRecoveryOriginal;delete p.globalRecoveryOriginal;
+        say("Recovered the interrupted request. Previous continuity retained because later batches were not completed; refresh again.",true);
+      }else apply(t,response);
+      delete p.pending;if(t.kind!=="global")say("Recovered caption.");
+    }catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
   // Adjacent requests overlap one anchor without exceeding eight images.
   function globalTasks(){const tasks=[];for(let i=0;i<p.anchors.length;i+=7)
     tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
@@ -527,7 +560,12 @@
   }
   function wire(){
     if(wired||!$("seqEditor"))return;wired=true;
-    try{const raw=localStorage.getItem(KEY);if(raw)p=validate({...fresh(),...JSON.parse(raw)});}catch(e){say("Cannot restore project: "+e.message,true);}
+    try{
+      const raw=localStorage.getItem(KEY);if(raw)p=validate({...fresh(),...JSON.parse(raw)});
+      if(Object.hasOwn(p,"globalRecoveryOriginal")&&!p.pending){
+        p.global=p.globalRecoveryOriginal;delete p.globalRecoveryOriginal;save();
+      }
+    }catch(e){say("Cannot restore project: "+e.message,true);}
     const on=(id,evt,fn)=>$(id).addEventListener(evt,fn);
     for(const [id,k] of [["seqName","name"],["seqGlobal","global"],["seqAnchorInstruction","anchorInstruction"],["seqMotionInstruction","motionInstruction"],["seqGlobalInstruction","globalInstruction"]])
       on(id,"input",()=>put(p,k,$(id).value));
