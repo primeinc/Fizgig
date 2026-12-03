@@ -296,6 +296,9 @@ def run(root):
                     target.mkdir(parents=True, exist_ok=True)
                     page.locator("#seqTimeline").scroll_into_view_if_needed()
                     page.screenshot(path=str(target / "sequence-editor-fixture.png"))
+                    # Detailed results are intentionally collapsed in the new activity UI.
+                    # Open the advanced inspection fold before testing its guide controls.
+                    page.locator("#seqAdvancedResults").evaluate("(e) => { e.open=true; }")
                     player.scroll_into_view_if_needed()
                     page.get_by_role("button", name=f"Inspect guide 2 at frame {n-1}").click()
                     page.wait_for_function("document.querySelector(\u0027#seqJobs video\u0027).readyState >= 2 && !document.querySelector(\u0027#seqJobs video\u0027).seeking")
