@@ -411,7 +411,7 @@
         if(completedGlobals<totalGlobals){
           p.global=previousGlobal;
           if(!p.pending||p.pending.kind!=="global")delete p.globalRecoveryOriginal;
-          say("Continuity refresh incomplete; previous continuity restored. Retry to regenerate every batch.",true);
+          if(completedGlobals>0) say("Continuity refresh incomplete; previous continuity restored. Retry to regenerate every batch.",true);
         }else delete p.globalRecoveryOriginal;
         save();
       }
