@@ -52,7 +52,7 @@ Use the reference checkpoint separately when assessing mixed appearance-referenc
 ## Deliberate limits of this spike
 
 - No automatic source-time inference without human review, EXIF/OCR cleanup, optical-flow routing, scene-cut classifier or stabilization. Images use the existing upright/color-space handling and centered Studio crop.
-- No final sequence assembly, retiming, hard-anchor insertion or claimed reconstruction of unrecorded events is implemented in this checkpoint. Pairwise outputs remain independent test clips; native multi-anchor continuation builds its own clip.
+- Optional FFmpeg assembly of completed pairwise clips is provided in Runs & outputs for a single validated run. It does not retime, remove duplicate boundary frames, enforce hard anchors, or claim reconstruction of unrecorded events. Independent source clips remain saved, and native multi-anchor continuation still produces its own clip.
 - CPU tests verify controller behavior, request shape, API auth and worker dispatch without model weights. They cannot demonstrate GPU output quality or throughput.
 - The existing upstream signature gate and complete CPU suite run in `.github/workflows/checks.yml`. Sequence Studio's dedicated workflow runs its focused controller, native subsystem and Chromium acceptance without repeating the complete CPU suite. The `windows-upload` job in Checks separately verifies the training-folder concurrent upload and resume contracts using a Windows runner.
 
@@ -120,6 +120,22 @@ tweaked videos remain distinct media variants of the same job, not separate
 generation attempts. The Runs & outputs view groups projects and attempts,
 provides a per-job video selector, side-by-side comparison and optional exact
 native request inspection.
+
+**Pairwise assembly:** Once every pairwise segment in a recorded attempt is complete,
+expand that attempt in Runs & outputs and choose **Assemble final pairwise video**.
+Select Original or Tweaked outputs and explicitly choose whether to **Keep audio**
+(all clips must have an audio stream) or produce a **Silent final video**.
+The same native FFmpeg binary used by Fizgig's clip writer reencodes a combined
+MP4 after verifying that all source IDs belong to one project and run, are
+chronological and point to saved files in Studio_Outputs. Source clips are
+never deleted. The export runs independently of GPU queue scheduling, reports
+the actual number of encoded frames and output duration as FFmpeg reports
+them, and uses an indeterminate progress bar when no verified total is known.
+A successful export is decoded again before being registered in the durable
+Studio render history, so it remains available after navigation and queue
+pruning. Incompatible resolutions or missing audio in Keep audio mode are
+reported rather than silently changed. Do not infer seam quality, motion
+consistency or source-timeline authenticity from assembly success.
 
 **Continue is not the same as Retry:** Native Studio's Continue and Loop back
 operate on the current worker's in-memory `last_clip` and compatible engine.

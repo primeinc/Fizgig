@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import threading
+import time
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -26,7 +27,7 @@ def run(root):
     os.environ["FIZGIG_USER_DATA"] = str(root / "user")
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
-    from fizgig.web import server, captions, studio_queue
+    from fizgig.web import server, captions, studio_queue, studio_assembly
     from fizgig.scripts.studio_worker import _write_clip
     from fizgig.sequence import result_path, write_result
 
@@ -372,6 +373,34 @@ def run(root):
                 assert len(studio_queue.status()["items"]) == 5  # analysis does not queue generation
                 assert all(Path(a["path"]).read_bytes() == originals[large / a["name"]]
                            for a in large_project["anchors"])
+                # Exercise optional pairwise assembly on real MP4 bytes, not a fake
+                # subprocess. The only synthetic component is the source footage.
+                segments = []
+                for i, item in enumerate(items[:3]):
+                    clip = outputs / f"browser_tweaked_seed{i}.mp4"
+                    shutil.copyfile(fixture, clip)
+                    studio_queue.job_ended(item["id"], True, [str(clip)])
+                    segments.append(item["id"])
+                assembled = studio_assembly.start(segments, variant="tweaked", audio="silent")["task"]
+                for _ in range(300):
+                    assembled = studio_assembly.status(assembled["id"])["task"]
+                    if assembled["status"] in ("done", "failed"):
+                        break
+                    time.sleep(.1)
+                assert assembled["status"] == "done", assembled
+                assert assembled["progress_frames"] > 0, assembled
+                final = Path(assembled["output"])
+                assert final.is_file() and final.stat().st_size > 1024
+                assert all(Path(a).is_file() for a in (outputs / f"browser_tweaked_seed{i}.mp4" for i in range(3)))
+                history = studio_queue.history(item_id=assembled["id"])["item"]
+                assert history["kind"] == "assembly" and history["paths"] == [str(final)]
+                assert history["source_ids"] == segments
+                # Native Runs & outputs UI must expose the saved file after
+                # assembly, independently of ephemeral progress/task state.
+                outputs_tab = page.locator('[data-tab="outputs"]')
+                outputs_tab.evaluate("(e) => { e.closest('details').open=true; }")
+                outputs_tab.click()
+                expect(page.locator("#studioRunsList")).to_contain_text("Assembled pairwise", timeout=15000)
                 assert not errors, errors
                 browser.close()
         finally:

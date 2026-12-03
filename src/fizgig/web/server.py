@@ -818,6 +818,9 @@ _STUDIO_DL_SETUP = []      # the setup Download tweaked writes into the picture 
 
 def _studio_post(what, b, from_queue=False):
     """Repair Studio's actions (fizgig/web/studio.py runs them in its worker)."""
+    if what == "assemble":
+        from fizgig.web import studio_assembly
+        return studio_assembly.start(b.get("ids"), b.get("variant", "tweaked"), b.get("audio", "keep"))
     if what == "download_setup":
         data = b.get("data") or {}
         if not isinstance(data, dict) or not data.get("fizgig_repair_setup"):
@@ -4044,6 +4047,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(studio_queue.history(limit=limit, offset=offset,
                                                   project_id=(qs.get("project") or [""])[0],
                                                   item_id=(qs.get("id") or [""])[0]))
+        if path == "/api/studio/assemble":
+            from fizgig.web import studio_assembly
+            return self.json(studio_assembly.status((qs.get("id") or [""])[0]))
         if path == "/api/refmod/info":              # RefMod Toolkit: its choices, the desktop's last setup, presets
             from fizgig.web import refmod_studio as rms
             fams = rms.families()

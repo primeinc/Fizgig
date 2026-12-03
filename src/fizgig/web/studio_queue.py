@@ -83,13 +83,28 @@ def history(limit=100, offset=0, project_id="", item_id=""):
         if project_id:
             rows = [r for r in rows if (r.get("context") or {}).get("project_id") == project_id]
         rows.sort(key=lambda r: (str(r.get("queued_at") or ""), float(r.get("queued_ts") or 0)), reverse=True)
-        fields = ("id", "label", "status", "model", "lora", "queued_at", "queued_ts",
+        fields = ("id", "kind", "source_ids", "label", "status", "model", "lora", "queued_at", "queued_ts",
                   "ended_at", "paths", "error", "metrics", "context")
         return {"items": [{**{k: copy.deepcopy(r.get(k)) for k in fields},
                            "seed": (r.get("render") or {}).get("state", {}).get("seed"),
                            "steps": (r.get("render") or {}).get("extra", {}).get("video", {}).get("steps")}
                           for r in rows[offset:offset + limit]],
                 "total": len(rows), "error": error}
+
+
+def record_export(record):
+    """Index a verified Studio export without running it through GPU scheduling.
+
+    A lost archive write refuses the operation and leaves the verified file
+    itself untouched; the caller must surface the recovered path.
+    """
+    if not isinstance(record, dict) or record.get("kind") != "assembly" or not record.get("id"):
+        raise ValueError("Not a Studio assembly artifact.")
+    if record.get("status") not in ("done", "failed"):
+        raise ValueError("Assembly must be complete before history indexing.")
+    with _lock:
+        _archive_finished(record)
+    return copy.deepcopy(record)
 
 
 def rerun(item_id):

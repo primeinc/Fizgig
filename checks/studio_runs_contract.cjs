@@ -1,7 +1,7 @@
 /* Run the saved Studio/Sequence UI against native API and browser doubles. */
 const assert=require("node:assert/strict"),fs=require("node:fs");
 async function run(source){
-  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6];
+  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6],assemblyArgs=null;
   const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
   const jobs=[
     {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
@@ -34,6 +34,15 @@ async function run(source){
       return {item:item?{...item,load:{family:"minimax"},render:{state:{seed:item.seed}}}:null};
     }
     if(path.startsWith("/api/studio/runs?"))return {items:jobs,total:jobs.length,error:""};
+    if(path==="/api/studio/assemble"&&body){
+      assemblyArgs=body;
+      jobs.unshift({id:"assembly-1",kind:"assembly",label:"Assembled pairwise tweaked",status:"done",
+        queued_ts:70,paths:["/out/final.mp4"],
+        context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise"}});
+      return {task:{id:"assembly-1",status:"running"}};
+    }
+    if(path.startsWith("/api/studio/assemble?id="))
+      return {task:{id:"assembly-1",status:"done",stage:"Verified output",progress_frames:120,progress_seconds:5}};
     if(path==="/api/studio/queue/rerun"){
       rerunId=body.id;
       jobs.unshift({...jobs.find(x=>x.id===body.id),id:"rerun-new",status:"waiting",paths:[],
@@ -72,6 +81,24 @@ async function run(source){
   check(bar.indeterminate&&!bar.hidden,"Unknown worker step count is indeterminate, not invented");
   await $("sideActivityOpen").click();
   check(navigated==="outputs","Sidebar Activity opens Runs and outputs");
+  // Two successfully generated clips from the same attempt can be assembled.
+  const second=jobs.find(x=>x.id==="j2");
+  second.status="done";second.context.strategy="pairwise";second.context.run_id="r1";
+  second.paths=["/out/two_tweaked.mp4"];
+  await ui.refresh(true);await flush();
+  all=walk($("studioRunsList"));
+  const setup=all.find(n=>n.attrs.class==="studio-run-assembly");
+  check(!!setup,"Eligible pairwise attempt offers native assembly, not Studio control replacement");
+  await setup.children.find(n=>n.tag==="button").click();
+  const form=setup.children.find(n=>n.attrs.class==="studio-runs-assemble-form");
+  check(!!form&&form.children.filter(n=>n.tag==="select").length===2,
+    "Assembly exposes explicit output variant and audio handling");
+  form.children.filter(n=>n.tag==="select")[1].value="silent";
+  await form.children.find(n=>n.tag==="button"&&n.textContent==="Assemble").click();await flush();
+  check(assemblyArgs?.audio==="silent"&&assemblyArgs?.variant==="tweaked"&&
+    JSON.stringify(assemblyArgs.ids)===JSON.stringify(["j2","j1"]),
+    "Assembly uses only selected attempt, chronological source jobs and explicit audio choice");
+  check(jobs.some(x=>x.kind==="assembly"&&x.paths[0]==="/out/final.mp4"),"Verified final video remains in durable render history");
   return checks;
 }
 run(fs.readFileSync("src/fizgig/web/static/fork/studio-runs.js","utf8")).then(

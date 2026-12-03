@@ -3,13 +3,13 @@
 (() => {
   const PER_PAGE=80, state={items:[],total:0,fetching:false,requested:0,openProjects:new Set()};
   const out=path=>"/api/studio/output?path="+encodeURIComponent(path)+"&t="+encodeURIComponent(TOKEN);
-  const done=j=>["done","failed","removed"].includes(j.status);
+  const done=j=>j.kind!=="assembly"&&["done","failed","removed"].includes(j.status);
   const video=p=>/\.mp4$/i.test(p||"");
   const button=(label,action)=>el("button",{class:"btn btn-sm",type:"button",text:label,onclick:action});
   const note=text=>el("span",{class:"field-hint",text:String(text||"")});
   const label=j=>{
     const c=j.context||{},seed=j.seed==null?"":" · seed "+j.seed;
-    return (c.strategy||j.model||"Studio")+" · "+(c.segment||j.label||j.id)+seed+" · "+j.status;
+    return (c.strategy||j.model||"Studio")+" · "+(j.kind==="assembly"?(j.label||"Assembled final video"):(c.segment||j.label||j.id))+seed+" · "+j.status;
   };
   function outputViewer(j) {
     const paths=Array.isArray(j.paths)?j.paths:[], clips=paths.filter(video);
@@ -79,6 +79,68 @@
     });
     host.append(start);return host;
   }
+  function assemblyChooser(jobs){
+    const sources=jobs.filter(j=>j.kind!=="assembly");
+    if(sources.length<2||sources.length>50||sources.some(j=>j.status!=="done"||(j.context||{}).strategy!=="pairwise"))
+      return null;
+    const parent=el("div",{class:"studio-run-assembly"}),btn=button("Assemble final pairwise video…",()=>{
+      const variant=el("select",{class:"w-combo"},
+        el("option",{value:"tweaked",text:"Tweaked clips (native Sequence default)"}),
+        el("option",{value:"original",text:"Original clips (only if saved)"}));
+      variant.value="tweaked";
+      const audio=el("select",{class:"w-combo",title:"Keep all audio or deliberately make a silent output"},
+        el("option",{value:"",text:"Select audio handling…",disabled:true}),
+        el("option",{value:"keep",text:"Keep audio from every clip (requires audio on all)"}),
+        el("option",{value:"silent",text:"Create silent final video (drops audio in assembled copy)"}));
+      audio.value="";
+      const info=el("p",{class:"seq-note",text:"All source clips are always retained. "+
+        "Assembly reencodes the final video, never rewrites the original clips. "+
+        "Incompatible dimensions or missing audio in Keep audio mode are reported, not silently changed."});
+      const feedback=el("div",{class:"field-hint",role:"status"}),progress=el("progress",{max:1});
+      progress.removeAttribute("value");progress.hidden=true;
+      const start=button("Assemble",async()=>{
+        if(!audio.value){feedback.textContent="Select how sound should be handled.";return;}
+        start.disabled=true;
+        try{
+          const byTime=sources.slice().sort((a,b)=>(a.queued_ts||0)-(b.queued_ts||0));
+          const result=await api("/api/studio/assemble",{
+            ids:byTime.map(j=>j.id),variant:variant.value,audio:audio.value});
+          if(!result.task?.id)throw Error(result.error||"Assembly not accepted.");
+          progress.hidden=false;feedback.textContent="Assembly started. Reading actual FFmpeg progress…";
+          const id=result.task.id;
+          async function poll(){
+            try{
+              const r=await api("/api/studio/assemble?id="+encodeURIComponent(id));
+              const t=r.task;if(!t)throw Error(r.error||"Assembly state unavailable.");
+              const frames=Number.isFinite(t.progress_frames)?t.progress_frames:0,
+                    seconds=Number.isFinite(t.progress_seconds)?t.progress_seconds:0;
+              feedback.textContent=(t.stage||t.status)+" · "+frames+" encoded frames · "+
+                seconds.toFixed(1)+" s output"+(t.speed?" · "+t.speed:"");
+              // No verified total-frame count: a determinate percentage would be fabricated.
+              progress.removeAttribute("value");
+              if(t.status==="done"){
+                feedback.textContent="Verified assembled file saved. Source clips retained.";
+                progress.hidden=true;await refresh(true);return;
+              }
+              if(t.status==="failed"){
+                progress.hidden=true;feedback.textContent="Assembly failed: "+(t.error||"unknown")+
+                  (t.history_error?" · "+t.history_error:"");start.disabled=false;return;
+              }
+              setTimeout(poll,1200);
+            }catch(e){
+              feedback.textContent="Assembly status unavailable: "+e.message;
+              setTimeout(poll,2500);
+            }
+          }
+          poll();
+        }catch(e){feedback.textContent="Cannot assemble: "+e.message;start.disabled=false;}
+      });
+      parent.replaceChildren(el("div",{class:"studio-runs-assemble-form"},
+        note("Output variant"),variant,note("Sound"),audio,info,progress,feedback,
+        start,button("Cancel setup",()=>parent.replaceChildren(btn))));
+    });
+    parent.append(btn);return parent;
+  }
   function compare(jobs){
     const variants=jobs.flatMap(j=>(j.paths||[]).filter(video).map(path=>({path,j})));
     if(variants.length<2)return null;
@@ -129,7 +191,7 @@
           text:"Attempt "+runId.slice(0,12)+" · "+(c.strategy||first.model||"Studio")+" · "+
             jobs.length+" job"+(jobs.length===1?"":"s")+" · "+jobs.filter(x=>x.status==="done").length+" saved"}));
         group.open=p.runs.size===1;
-        group.append(...jobs.map(jobDetails));inner.append(group);
+        group.append(...jobs.map(jobDetails));const assembly=assemblyChooser(jobs);if(assembly)group.append(assembly);inner.append(group);
       }
       if(key!=="native")inner.append(button("Open Sequence Studio editor",()=>showTab("sequence")),
         note("The editor keeps its current local project. Historical outputs and settings are preserved here."));
