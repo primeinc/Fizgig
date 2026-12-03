@@ -190,6 +190,20 @@
     pane.append(el("label",{class:"checkbox-label"},sync," Synchronize playback and seeking"),grid);
     return pane;
   }
+  async function restoreSequence(jobs){
+    const status=$("studioRunsStatus");
+    const first=jobs.find(j=>String(j.context?.segment_index)==="0")||jobs[0];
+    if(!first)return;
+    status.textContent="Retrieving saved Sequence project snapshot…";
+    try{
+      const r=await api("/api/studio/runs?id="+encodeURIComponent(first.id));
+      if(!r.item?.snapshot)throw Error("No editor snapshot was saved with this older attempt. Current local project and exported JSON remain available.");
+      if(!window.FizgigSequenceStudio?.restore)throw Error("Sequence Studio editor is unavailable.");
+      const restored=await window.FizgigSequenceStudio.restore(r.item.snapshot);
+      if(restored)showTab("sequence");
+      else status.textContent="Restore cancelled; current editor project unchanged.";
+    }catch(e){status.textContent="Cannot restore selected Sequence attempt: "+e.message;}
+  }
   function draw(){
     const host=$("studioRunsList");if(!host)return;
     const projects=new Map();
@@ -214,10 +228,11 @@
           text:"Attempt "+runId.slice(0,12)+" · "+(c.strategy||first.model||"Studio")+" · "+
             jobs.length+" job"+(jobs.length===1?"":"s")+" · "+jobs.filter(x=>x.status==="done").length+" saved"}));
         group.open=p.runs.size===1;
-        group.append(...jobs.map(jobDetails));const assembly=assemblyChooser(jobs);if(assembly)group.append(assembly);inner.append(group);
+        group.append(...jobs.map(jobDetails));
+        if(key!=="native")group.append(button("Continue editing this saved sequence…",()=>restoreSequence(jobs)));
+        const assembly=assemblyChooser(jobs);if(assembly)group.append(assembly);inner.append(group);
       }
-      if(key!=="native")inner.append(button("Open Sequence Studio editor",()=>showTab("sequence")),
-        note("The editor keeps its current local project. Historical outputs and settings are preserved here."));
+      if(key!=="native")inner.append(note("Choose Continue editing on a specific attempt to restore its saved project snapshot. Original outputs and settings remain in this history."));
       row.append(inner);cards.push(row);
     }
     host.replaceChildren(...cards);

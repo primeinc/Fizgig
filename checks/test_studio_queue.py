@@ -194,6 +194,24 @@ def test_studio_starts_nothing_while_a_run_waits(monkeypatch):
     assert "training run" in server._studio_queue_busy()
 
 
+def test_sequence_snapshot_survives_history_clear_and_rerun(q):
+    snapshot = {"version": 1, "id": "p", "name": "Original", "anchors": [], "refs": [], "jobs": []}
+    item = studio_queue.add({"family": "minimax"}, {"state": {"seed": 3}, "extra": {}},
+                            "saved Sequence", context={"project_id": "p", "run_id": "a"},
+                            snapshot=snapshot)
+    snapshot["name"] = "Modified after submission"
+    assert item["snapshot"]["name"] == "Original"
+    studio_queue.job_ended(item["id"], True, ["/out/one.mp4"])
+    studio_queue.clear_done()
+    old = studio_queue.history(item_id=item["id"])["item"]
+    assert old["snapshot"]["name"] == "Original"
+    redo = studio_queue.rerun(item["id"])
+    assert redo["snapshot"]["name"] == "Original"
+    with pytest.raises(ValueError, match="does not match"):
+        studio_queue.add({"family": "minimax"}, {"state": {}}, "bad",
+                         context={"project_id": "p"}, snapshot={**snapshot, "id": "other"})
+
+
 def test_completed_render_history_survives_queue_eviction_and_clear(q):
     count = studio_queue.DONE_KEEP + 4
     ids = []

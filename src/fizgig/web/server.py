@@ -876,7 +876,7 @@ def _studio_post(what, b, from_queue=False):
     if what.startswith("queue/"):            # Studio's own queue (studio_queue.py)
         act = what[len("queue/"):]
         if act == "add":
-            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"), b.get("context"))
+            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"), b.get("context"), b.get("snapshot"))
             return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
         if act == "rerun":
             item = studio_queue.rerun(str(b.get("id") or ""))

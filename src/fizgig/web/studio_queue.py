@@ -129,7 +129,7 @@ def rerun(item_id):
                              context.get("segment_count") is not None)
         if not repairing_segment:
             context["run_id"] = uuid.uuid4().hex[:12]
-    return add(load, render, label, lora, model, context)
+    return add(load, render, label, lora, model, context, copy.deepcopy(src.get("snapshot")))
 
 
 def _save():
@@ -186,7 +186,7 @@ def status():
                 "left": len(_waiting()), "job": _q["job"], "history_error": _q.get("history_error", "")}
 
 
-def add(load, render, label, lora="", model="", context=None):
+def add(load, render, label, lora="", model="", context=None, snapshot=None):
     if not isinstance(load, dict) or not isinstance(render, dict) or not isinstance(render.get("state"), dict):
         raise ValueError("Not a Studio render.")
     if context is not None and not isinstance(context, dict):
@@ -194,9 +194,22 @@ def add(load, render, label, lora="", model="", context=None):
     allowed = ("project_id", "project_name", "run_id", "strategy", "segment",
                "segment_index", "segment_count", "retry_of")
     context = {k: str((context or {}).get(k) or "")[:200] for k in allowed if (context or {}).get(k)}
+    if snapshot is not None:
+        if not isinstance(snapshot, dict) or snapshot.get("version") != 1 or (
+                not context.get("project_id") or snapshot.get("id") != context["project_id"]):
+            raise ValueError("Sequence project snapshot does not match its run.")
+        try:
+            encoded = json.dumps(snapshot, ensure_ascii=False, allow_nan=False)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("Invalid Sequence project snapshot JSON.") from exc
+        if len(encoded.encode("utf-8")) > 512_000:
+            raise ValueError("Sequence project snapshot exceeds 512 KB; export or simplify it.")
     item = {"id": uuid.uuid4().hex[:10], "load": load, "render": render, "label": str(label or "")[:200],
             "lora": str(lora or ""), "model": str(model or ""), "status": "waiting", "paths": [], "error": "",
             "queued_at": time.strftime("%Y-%m-%d %H:%M"), "queued_ts": time.time(), "context": context}
+    if snapshot is not None:
+        # One immutable editor snapshot per submitted attempt, not per media artifact.
+        item["snapshot"] = copy.deepcopy(snapshot)
     with _lock:
         _q["items"].append(item)
         _save()

@@ -359,7 +359,8 @@
   async function submit(only){
     if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue"),runId=uid();
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
-      for(const [index,j] of jobs.entries()){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label,segment_index:String(index),segment_count:String(jobs.length)}});
+      const snapshot={...p,jobs:[],appFamily:S.family};
+      for(const [index,j] of jobs.entries()){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label,segment_index:String(index),segment_count:String(jobs.length)},...(index===0?{snapshot}:{})});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
         p.jobs.push({id:r.id,runId,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
       }say(jobs.length+" real Studio job(s) queued.");
@@ -507,6 +508,17 @@
     on("seqImport","change",async e=>{const f=e.target.files[0];e.target.value="";if(f)try{const x=validate({...fresh(),...JSON.parse(await f.text())});if(confirm("Replace project? Server images and jobs remain.")){p=x;save();open();}}catch(err){say(err.message,true);}});
     on("seqNew","click",()=>{if(confirm("Clear project? Export first if desired. Server files and jobs remain.")){p=fresh();save();open();}});draw();
   }
+  async function restore(snapshot){
+    const candidate=validate(JSON.parse(JSON.stringify(snapshot)));
+    if(!confirm("Restore this saved Sequence project into the editor? This replaces the current browser project; export your current project JSON first if you need it."))return false;
+    p=candidate;save();
+    if(candidate.appFamily&&candidate.appFamily!==S.family){
+      if(S.schema?.order?.includes(candidate.appFamily))await chooseFamily(candidate.appFamily);
+      else say("Saved model "+candidate.appFamily+" is no longer installed; select an available model.",true);
+    }
+    await open();
+    return true;
+  }
   function modelChanging(){if(wired){++layoutEpoch;L=null;draw();}}
-  window.FizgigSequenceStudio=Object.freeze({wire,open,modelChanging,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
+  window.FizgigSequenceStudio=Object.freeze({wire,open,restore,modelChanging,contract:Object.freeze({fresh,pairs,ceil,nearest,move,reorder,validate,timestamp,parse,suggest,compose,compiledPrompt,plan,choices,modelSettings})});
 })();

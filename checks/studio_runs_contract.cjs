@@ -31,7 +31,8 @@ async function run(source){
   async function api(path,body){
     if(path.startsWith("/api/studio/runs?id=")){
       const id=decodeURIComponent(path.split("=")[1]),item=jobs.find(x=>x.id===id);
-      return {item:item?{...item,load:{family:"minimax"},render:{state:{seed:item.seed}}}:null};
+      return {item:item?{...item,load:{family:"minimax"},render:{state:{seed:item.seed}},
+        ...(id==="j1"?{snapshot:{version:1,id:"p1",name:"Sequence one",anchors:[],refs:[],jobs:[]}}:{})}:null};
     }
     if(path.startsWith("/api/studio/runs?"))return {items:jobs,total:jobs.length,error:""};
     if(path==="/api/studio/assemble"&&body){
@@ -56,6 +57,8 @@ async function run(source){
     throw Error("Unexpected endpoint "+path);
   }
   const win={};
+  let restoredId="";
+  win.FizgigSequenceStudio={restore:async snapshot=>{restoredId=snapshot.id;return true;}};
   new Function("window","$","el","api","TOKEN","showTab","Date",source)(win,$,el,api,"test-token",tab=>navigated=tab,{now:()=>clock});
   const ui=win.FizgigStudioRuns;
   const walk=n=>[n,...n.children.filter(x=>x&&typeof x==="object"&&x.children).flatMap(walk)];
@@ -66,6 +69,10 @@ async function run(source){
   check(all.filter(n=>n.attrs.class==="studio-run-attempt").length===3,"Two sequence attempts and a native Studio job");
   check(all.some(n=>n.attrs.class==="studio-run-compare"),"Side-by-side comparison exists for multiple saved video variants");
   check(all.some(n=>n.attrs.class==="studio-run-output"),"Saved output selectors rendered");
+  const restored=all.find(n=>n.tag==="button"&&n.textContent==="Continue editing this saved sequence…");
+  check(!!restored,"Saved attempts expose a project-specific editor restore action");
+  await restored.click();await flush();
+  check(restoredId==="p1"&&navigated==="sequence","Continue editing restores the selected saved Sequence project, not the current browser project");
   const chooser=all.find(n=>n.attrs.class==="studio-run-rerun");
   await chooser.children.find(n=>n.tag==="button").click();
   check(chooser.children.some(n=>n.tag==="select"),"Multiple versions require an explicit chooser");
