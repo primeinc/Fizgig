@@ -25,13 +25,15 @@ async function run(source) {
   const $=id=>{if(!nodes.has(id))nodes.set(id,make("div",{id}));return nodes.get(id);};
   const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v)};
   const project=()=>JSON.parse(storage.get("fizgig_sequence_v1"));
-  const layout={clip:{offset:5,step:17,fps:24,max:124},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false};
+  const layout={key:"minimax",name:"MiniMax H3",clip:{offset:5,step:17,fps:24,max:124,edge_multiple:32},models:["FL","REF"],bases:["Auto"],references:{FL:false,REF:true},sound:false,frame_slots:["first","last"],indexed_guides:true,pieces:124,size:["640","768"],dims:["640","768"],steps:6,base_steps:20,speed_strength:.75,speed_label:"Turbo",speed_available:true,cfg_fast:1,cfg_full:1};
+  const vimoo={key:"vimoo",name:"Vimoo 1.0 Lite",clip:{offset:1,step:4,fps:24,max:241,edge_multiple:32},models:[],bases:[],references:{},sound:false,frame_slots:["first"],indexed_guides:false,pieces:0,size:["832","480"],dims:["480","832"],steps:12,base_steps:50,speed_strength:1,speed_label:"Distilled",speed_available:true,cfg_fast:1,cfg_full:4,negative_default:"blurry"};
+  const S={family:"minimax"};
   let failPoll=false, serial=0, holdCaption=false, releaseCaption=null;
   const cancelledCaptions=new Set();
   const q=()=>({items:queued.map(j=>({...j})),paused:false,reason:"",waiting:"",left:queued.filter(j=>j.status==="waiting").length,job:""});
   async function api(path,body) {
     calls.push({path,body});
-    if(path==="/api/studio/layout?family=minimax")return {video:layout};
+    if(path.startsWith("/api/studio/layout?family=")){const v=path.endsWith("minimax")?layout:path.endsWith("vimoo")?vimoo:null;return v?{key:v.key,name:v.name,kind:"video",video:v,cfg_fast:v.cfg_fast,cfg_full:v.cfg_full,negative_default:v.negative_default}:{kind:"stills"};}
     if(path==="/api/studio/status")return {state:"idle",status:"Models unloaded",log:[]};
     if(path==="/api/studio/queue")return q();
     if(path==="/api/captions/sequence") {
@@ -64,8 +66,8 @@ async function run(source) {
   }
   const win={};let nativeTab="";
   const timer=(fn,ms)=>{if(ms===1000)Promise.resolve().then(fn);return 1;};
-  new Function("window","$","el","api","uploadResumable","tidyName","TOKEN","localStorage","confirm","setTimeout","clearTimeout","showTab",source)
-    (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{},tab=>nativeTab=tab);
+  new Function("window","$","el","api","uploadResumable","tidyName","TOKEN","localStorage","confirm","setTimeout","clearTimeout","showTab","S",source)
+    (win,$,make,api,uploadResumable,s=>s,"test",localStorage,()=>true,timer,()=>{},tab=>nativeTab=tab,S);
   const ui=win.FizgigSequenceStudio,C=ui.contract;
   ui.wire();await ui.open();
   check($("seqOverride").disabled&&$("seqCompose").disabled,"Pairwise ignores the window override");
@@ -104,7 +106,7 @@ async function run(source) {
   await $("seqRender").click();await idle();
   let payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
   eq(payloads.length,3,"Render button submits each pair");
-  eq(payloads[0].render.extra.keyframes,[{path:"/uploads/anchor0.png",frame_index:0},{path:"/uploads/anchor1.png",frame_index:21}],"Actual pair payload");
+  eq(payloads[0].render.extra.keyframes,[{slot:"first",path:"/uploads/anchor0.png"},{slot:"last",path:"/uploads/anchor1.png"}],"Actual pair payload uses native slots");
   check(payloads[0].render.state.prompt.includes("Motion anchor0.png to anchor1.png"),"Pair-specific motion prompt forwarded");
   $("seqMode").value="window";await $("seqMode").fire("change");await $("seqRender").click();await idle();
   payloads=calls.filter(x=>x.path==="/api/studio/queue/add").map(x=>x.body);
@@ -144,6 +146,49 @@ async function run(source) {
   await inspect.click();check(video.paused&&Math.abs(video.currentTime-21.5/24)<1e-8,"Guide control pauses and seeks inside the intended frame");
   queued[1].status="rendering";await ui.open();for(let i=0;i<30;i++)await Promise.resolve();
   check(walk($("seqJobs")).includes(video),"Other job status must not replace an existing video node");
+  const intent=project(), stable=x=>JSON.stringify([x.frames,x.anchors,x.refs,x.prompts,x.global,x.jobs]);
+  const initialJobs=queued.length;
+  S.family="vimoo";await ui.open();
+  let v=project();
+  eq(stable(v),stable(intent),"Switching family preserves timeline, prompts, refs, and jobs");
+  eq(v.mode,"forward","Vimoo exposes only forward generation");
+  check(!C.choices(v,{...vimoo,first_frame_ready:false}).some(([mode])=>mode==="forward"),"Missing Vimoo SigLIP blocks the forward choice");
+  let missingSiglip=false;
+  try { C.plan({...v,mode:"forward"},{...vimoo,first_frame_ready:false}); } catch(e) { missingSiglip=/SigLIP/.test(e.message); }
+  check(missingSiglip,"Missing Vimoo SigLIP rejects before queueing");
+  eq(v.steps,12,"Vimoo uses native distilled defaults");
+  eq(v.width,832,"Vimoo uses native canvas defaults");
+  eq($("seqTransitionTrack").children.length,3,"All transitions have selectable timeline blocks");
+  await $("seqTransitionTrack").children[1].click();
+  check($("seqGaps").children.length===1,"Only the selected transition inspector is shown");
+  const vf=C.plan({...v,turbo:0,steps:50,negative:"avoid blur",sound:true},vimoo)[0];
+  eq(vf.load.family,"vimoo","Queue loads the selected native family");
+  eq(vf.render.extra.keyframes,[{slot:"first",path:v.anchors[0].path}],"Vimoo uses native first slot, never indexed guides or fake last frame");
+  eq(vf.render.extra.video.frames,21,"Vimoo uses its own 4n + 1 grid");
+  eq(vf.render.extra.video.steps,50,"Full-model steps are not truncated to H3 limit");
+  eq(vf.render.extra.video.negative,"avoid blur","Negative is forwarded in full CFG regime");
+  eq(vf.comparison.path,v.anchors[1].path,"Unconditioned target is recorded separately");
+  check(!vf.render.extra.video.sound&&!vf.render.extra.ref_mode&&!vf.render.extra.video.pieces,"Unsupported controls cannot leak into native payload");
+  let rejected=false;try{C.plan({...v,mode:"window"},vimoo);}catch(e){rejected=true;}check(rejected,"Vimoo cannot masquerade as multi-anchor reconstruction");
+  await $("seqRender").click();await idle();
+  eq(queued.length,initialJobs+3,"Real forward render button dispatches native jobs");
+  const vp=calls.filter(x=>x.path==="/api/studio/queue/add").at(-1).body;
+  eq(vp.model,"Vimoo 1.0 Lite","Queue label reflects actual model");
+  eq(vp.render.extra.keyframes.length,1,"Only start image submitted");
+  const afterForward=project();
+  S.family="klein";await ui.open();
+  check($("seqRender").disabled,"Image family disables generation without discarding project");
+  eq(stable(project()),stable(afterForward),"Unsupported family preserves project");
+  S.family="minimax";await ui.open();
+  eq(project().mode,intent.mode,"H3 generation settings restored");
+  eq(project().override,intent.override,"H3 prompt override restored");
+  eq(project().frames,intent.frames,"No model switch snaps project timing");
+  const nativeRef=C.plan({...project(),checkpoint:"REF",mode:"reference"},layout)[0];
+  eq(nativeRef.render.extra.keyframes,[{slot:"ref1",path:"/uploads/reference.png"}],"Reference-only strategy uses native untimed slots");
+  eq(nativeRef.indices,[],"Reference-only never claims a timeline anchor");
+  const offGrid=C.plan({...project(),mode:"window",frames:125,override:"One prompt",overrideAuto:false},layout)[0];
+  eq(offGrid.frames,141,"Round up native window without editing project timing");
+  eq(offGrid.indices,project().anchors.map(a=>a.frame),"Joint window preserves every requested anchor index");
   await $("seqNativeStudio").click();eq(nativeTab,"studio","Use the native Studio controls for active cancellation");
   return checks;
 }

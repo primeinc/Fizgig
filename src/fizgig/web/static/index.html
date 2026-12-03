@@ -1027,7 +1027,8 @@
                 <span class="st-inline" id="stSizeRow"><span class="st-pair"><span class="field-hint">Width</span><select id="stW" class="w-combo st-small-select"></select>
                   <button class="btn" id="stSwap" type="button" title="Swap the width and the height (landscape to portrait and back)">⇄</button>
                   <span class="field-hint">Height</span><select id="stH" class="w-combo st-small-select"></select></span>
-                  <select id="stAspect" class="w-combo st-small-select" title="Set the width and height to a shape. The longer side stays as it is and the other moves to the nearest size in the list; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>3:2</option><option>16:9</option><option>21:9</option></select></span>
+                  <select id="stAspect" class="w-combo st-small-select" title="Set the width and height to a shape: the sizes in the list that make it, as close to the current size as they can without making it smaller; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>7:5</option><option>3:2</option><option>16:10</option><option>16:9</option><option>1.85:1</option><option>2:1</option><option>21:9</option><option>2.39:1</option><option>3:1</option></select>
+                  <button class="btn" id="stLock" type="button" aria-pressed="false" title="Lock the shape: change the width or the height and the other follows, to the size in its list nearest the shape it had when you locked it. Aspect, the swap button and a photo set a new shape to keep.">🔓</button></span>
                 <label class="checkbox-label" id="stTurboRow" title="Keeps the results of the blocks before the one you moved, so the next render only reruns from there. The same picture as a full render. Uses extra memory (in system RAM when the card is tight): untick it if memory is short."><input type="checkbox" id="stTurbo" checked> Reuse unchanged blocks
                   (a late-block change renders almost at once; the same picture as a full render)</label></div>
               <div id="stVideoRows" style="display:none">
@@ -1042,7 +1043,8 @@
                     <span class="st-pair"><span class="field-hint">W</span><select id="stH3W" class="w-combo st-small-select"></select>
                     <button class="btn" id="stH3Swap" type="button" title="Swap the width and the height (landscape to portrait and back)">⇄</button>
                     <span class="field-hint">H</span><select id="stH3H" class="w-combo st-small-select"></select></span>
-                    <select id="stH3Aspect" class="w-combo st-small-select" title="Set the width and height to a shape. The longer side stays as it is and the other moves to the nearest size in the list; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>3:2</option><option>16:9</option><option>21:9</option></select></span></div>
+                    <select id="stH3Aspect" class="w-combo st-small-select" title="Set the width and height to a shape: the sizes in the list that make it, as close to the current size as they can without making it smaller; portrait stays portrait (the swap button turns it)."><option value="">Aspect…</option><option>1:1</option><option>5:4</option><option>4:3</option><option>7:5</option><option>3:2</option><option>16:10</option><option>16:9</option><option>1.85:1</option><option>2:1</option><option>21:9</option><option>2.39:1</option><option>3:1</option></select>
+                  <button class="btn" id="stH3Lock" type="button" aria-pressed="false" title="Lock the shape: change the width or the height and the other follows, to the size in its list nearest the shape it had when you locked it. Aspect, the swap button and a photo set a new shape to keep.">🔓</button></span></div>
                 <div class="field-row"><span class="field-label"></span>
                   <span class="st-inline"><span class="st-pair"><span class="field-hint">Steps</span><input type="text" id="stH3Steps" value="4" title="Sampling steps for the clip. With Turbo at 1.0, 4 steps is the fast loop; Turbo 0 needs about 20."></span>
                     <span class="st-pair"><span class="field-hint" id="stH3TurboLabel">Turbo</span><input type="text" id="stH3Turbo" value="1" title="Strength of the built-in Turbo LoRA: 1.0 for the fast loop, 0.75 matches the in-training previews. 0 switches it off - the render is the base plus your LoRAs at the steps set. That is how you edit a Turbo LoRA: load it as the primary and set this to 0."></span>
@@ -1327,14 +1329,18 @@
         </section>
 
         <section id="tab-sequence" class="tab-panel">
-          <div class="tab-banner"><h1>Sequence Studio</h1><p>Experimental image sequence to video workbench. Compare ordered keystones, inferred motion and H3 generation strategies.</p></div>
+          <div class="tab-banner"><h1>Sequence Studio</h1><p>Image sequence workbench. Describe observed images, infer motion between them, and compare native generation strategies.</p></div>
           <fieldset id="seqEditor">
+            <div class="section-card"><div class="card-content seq-model-bar"><label class="field-label" for="seqFamily">App model</label><select id="seqFamily" class="w-combo-lg family-pick"></select><span id="seqModelNote" class="seq-note" role="status"></span></div></div>
             <div class="section-card"><div class="card-title">Project and timeline</div><div class="card-content">
               <div class="seq-actions"><label>Project <input id="seqName" type="text"></label><button type="button" class="btn" id="seqNew">New</button><button type="button" class="btn" id="seqExport">Export JSON</button><label>Import JSON <input type="file" accept=".json" id="seqImport"></label></div>
               <div class="seq-drop" id="seqAnchorDrop"><strong>Timeline keystones</strong> · Drop ordered photos here or <input type="file" id="seqAddAnchors" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif" multiple></div>
-              <div class="seq-actions"><label>Native clip frames <input type="number" id="seqFrames" min="5" step="17"></label><span class="seq-note" id="seqReadout"></span></div>
+              <div class="seq-actions"><label for="seqFrames">Project frames</label><button class="btn btn-sm" type="button" id="seqShorter" aria-label="Shorten project one frame">−</button><input type="number" id="seqFrames" min="2" step="1"><button class="btn btn-sm" type="button" id="seqLonger" aria-label="Lengthen project one frame">+</button><span class="seq-note" id="seqReadout"></span></div>
+              <div class="seq-track-label">Keystones · observed</div>
               <div class="seq-timeline" id="seqTimeline" aria-label="Draggable anchor frame timeline"></div>
-              <p class="seq-note">Drag numbered markers to adjust playback time. Drag photo cards or use arrows to reorder at existing positions. Capture timestamps are separate.</p>
+              <div class="seq-track-label">Transitions · inferred</div><div id="seqTransitionTrack" class="seq-transition-track" aria-label="Transition timeline"></div>
+              <p class="seq-note">Drag numbered markers to adjust playback time. Select a transition to edit its motion. Reorder thumbnails without changing time slots. Capture timestamps are separate.</p>
+              <div id="seqGaps"></div>
               <div id="seqAnchors" class="seq-cards"></div>
               <div class="seq-actions"><button type="button" class="btn" id="seqUseTimes" disabled>Apply relative capture spacing</button><span class="seq-note" id="seqTimeNote"></span></div>
               <div class="seq-drop" id="seqRefDrop"><strong>Appearance references</strong> · Drop photos here or <input type="file" id="seqAddRefs" accept=".png,.jpg,.jpeg,.webp,.bmp,.avif" multiple></div>
@@ -1348,10 +1354,9 @@
                 <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
               </details>
-              <div id="seqGaps"></div>
             </div></div>
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
-              <label class="seq-field"><span>Render strategy</span><select id="seqMode"><option value="pairwise">Pairwise FL2VA clips</option><option value="window">One multi-anchor window</option><option value="continuation">Multi-anchor continuation</option></select></label>
+              <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
               <label class="seq-field"><span>Optional window / continuation prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions." aria-describedby="seqOverrideNote"></textarea></label><p id="seqOverrideNote" class="seq-note"></p>
               <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
@@ -2339,7 +2344,8 @@
         <canvas id="cropCanvas"></canvas>
         <div class="field-hint" id="cropSize"></div>
       </div>
-      <div class="modal-footer"><button class="btn" id="cropCentre">Centre</button>
+      <div class="modal-footer"><label class="checkbox-label" id="cropFreeBox" style="display:none" title="Unlocks the box's shape: drag a corner and the box snaps to the shapes the Width and Height lists can make, so what you see is the frame you get. Use this crop sets the clip to that size."><input type="checkbox" id="cropFree"> Free crop</label>
+        <button class="btn" id="cropCentre">Centre</button>
         <button class="btn" id="cropCancel">Cancel</button><button class="btn btn-primary" id="cropOk">Use this crop</button></div>
     </div>
   </div>

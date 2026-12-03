@@ -1,5 +1,23 @@
 # Fizgig news
 
+## 2 Dec 2026: Anima Turbo previews and Anima 2.9B
+
+**Anima LoRAs preview on Anima Turbo.** CircleStone Labs' new distilled model is where their card says to start generating, so your Base LoRA now previews there: 10 steps, no CFG. A tick on the Samples tab previews on Base instead.
+
+**Anima 2.9B trains as its own model.** The community 40-block expansion of Anima takes LoRAs and full fine-tunes, with Anima's text encoder, VAE and presets. Thanks to @xiaofange-hash for asking.
+
+**A seed for any sample prompt, and one caption for a regularisation set.** End a Samples line with `--seed 77` to fix its seed; give a regularisation folder one caption instead of a file per picture. Thanks to @NiceDragon8066. Pictures dropped on Image Prep or Captions now go into your training folder, thanks to @AlonDan.
+
+[Fizgig v9.9.2 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.2)
+
+## 30 Nov 2026: Compile Blocks with masked training works on pods
+
+**Masked runs compile on pods again.** With masked training and "Outside the mask, keep the model's own picture" on, a compiled run on a pod stopped at its first step asking for a C++ compiler. It now trains, with every compiled step on the GPU. Thanks to @rsccooperinc and @CoreyCorza, whose log found it.
+
+**A LoKR run's summary shows its LoKR factor** instead of the rank and alpha boxes it doesn't use. Thanks to @tommyjohn81.
+
+[Fizgig v9.9.1 release notes](https://github.com/shootthesound/Fizgig/releases/tag/v9.9.1)
+
 ## 28 Nov 2026: Style presets that learn the style, and CAME is back
 
 **Style presets now learn the style.** Most models' Style preset trains on CAME at a fixed 5e-5. On an 8-picture papercut set, MOSS-Image's old Style preset learned no style in 50 epochs; CAME had it by epoch 20, and it learned the style on MOSS-Image, Anima, Qwen Image 2.1, Flux 3, Krea 2, Z-Image Turbo and both MiniMax H3 models. SDXL gets a Style preset of its own.

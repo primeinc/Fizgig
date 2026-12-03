@@ -1192,7 +1192,7 @@ CAT_SHORT = {"style_composition": "Style+Comp", "style_ident_overlap": "Style/ID
 KLEIN_PRESETS = {"✨Reset All": None, "✨Identity Only": ["identity", "style_ident_overlap", "ident_details_overlap"],
                  "✨Style+Composition Only": ["style_composition", "style_ident_overlap"],
                  "✨Details Only": ["details", "ident_details_overlap"]}
-STILLS_SIZES = ["256", "384", "512", "640", "768", "1024", "1280", "1536", "2048"]   # the Samples tab's + two quick ones
+STILLS_SIZES = [str(n) for n in range(256, 2049, 64)]   # every 64: on every family's grid, and Aspect can make its shapes
 
 
 def families():
@@ -1289,7 +1289,8 @@ def layout(desc, prefs, pref_path, samples=None):
             "video": {"lengths": [n for n, _ in vc.lengths], "length_frames": dict(vc.lengths),
                       # the model's frame grid, for a length typed in seconds (the Clip row's Other…)
                       "clip": {"fps": desc.clip_spec.fps, "step": desc.clip_spec.frame_step,
-                               "offset": desc.clip_spec.frame_offset, "max": desc.clip_spec.max_frames}
+                               "offset": desc.clip_spec.frame_offset, "max": desc.clip_spec.max_frames,
+                               "edge_multiple": desc.clip_spec.edge_multiple}
                       if desc.clip_spec else None,
                       "length": vc.default_length or vc.lengths[0][0], "dims": [str(d) for d in vc.sizes],
                       "size": [str(d) for d in vc.default_size],
@@ -1297,6 +1298,9 @@ def layout(desc, prefs, pref_path, samples=None):
                       "models": [c.label for c in vc.checkpoints],
                       "references": {c.label: c.references for c in vc.checkpoints},
                       "frame_slots": list(getattr(desc.workbench_engine_class(), "keyframe_slots", ("first", "last"))),
+                       "first_frame_ready": desc.key != "vimoo" or have("vimoo_siglip"),
+                      "indexed_guides": bool(getattr(desc.workbench_engine_class(), "supports_indexed_keyframes", False)),
+                      "speed_available": bool(sp and (have(sp.pref_key) or os.path.isfile(desc.model_path("speed_lora", look) or ""))),
                       # the clip row's own defaults and labels: the confirm regime's steps and speed-LoRA strength,
                       # the speed LoRA's short name ("Turbo", "Distilled"), and Show early where the engine has it
                       "steps": next((int(st) for n, st, _tu in (desc.clip_regimes or ()) if n == "confirm"), None),
