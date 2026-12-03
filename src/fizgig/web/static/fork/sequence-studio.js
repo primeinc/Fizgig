@@ -462,7 +462,7 @@
       const st=await api("/api/studio/status");if(stale())return;
       $("seqDiagnostic").textContent=[st.status||st.state||"",Array.isArray(st.progress)?("Progress "+st.progress.join("/")):"",...(st.log||[])].filter(Boolean).join("\n");
       const active=!!q.job||!!st.rendering||st.state==="loading", steps=Array.isArray(st.progress)?st.progress:[];
-      const measured=steps.length>=2&&Number.isFinite(steps[0])&&Number.isFinite(steps[1])&&steps[1]>0;
+      const measured=st.rendering===true&&steps.length>=2&&Number.isFinite(steps[0])&&Number.isFinite(steps[1])&&steps[1]>0;
       meter("seqRenderProgress",measured?steps[0]:NaN,measured?steps[1]:NaN,active);
       $("seqRenderStage").textContent=!active?"":measured
         ?"Studio worker: step "+steps[0]+" / "+steps[1]+" ("+Math.round(100*steps[0]/steps[1])+"%)"

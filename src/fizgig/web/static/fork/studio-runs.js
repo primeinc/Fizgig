@@ -329,8 +329,8 @@
       if(q.history_error)lines.push("Studio history error: "+q.history_error);
       const bar=$("sideActivityProgress"),step=Array.isArray(st.progress)?st.progress:[];
       const studioActive=!!(q.job||st.rendering||st.state==="loading");
-      const measured=step.length>=2&&Number.isFinite(step[0])&&Number.isFinite(step[1])&&step[1]>0;
-      const captionMeasured=Number.isFinite(caption.done)&&Number.isFinite(caption.total)&&caption.total>0;
+      const measured=st.rendering===true&&step.length>=2&&Number.isFinite(step[0])&&Number.isFinite(step[1])&&step[1]>0;
+      const captionMeasured=caption.state==="running"&&Number.isFinite(caption.done)&&Number.isFinite(caption.total)&&caption.total>0;
       bar.hidden=!(studioActive||captionActive||assembling);
       if(!bar.hidden){
         if(studioActive&&measured){bar.max=step[1];bar.value=Math.max(0,Math.min(step[1],step[0]));}
@@ -348,7 +348,7 @@
           src:"/api/thumb?path="+encodeURIComponent(p.path)+"&t="+encodeURIComponent(TOKEN),
           alt:"Source image "+(i+1)+" for next queued Studio job",loading:"lazy"}))));
       $("sideActivityList").replaceChildren(...list);
-      $("sideActivityBadge").textContent=studioActive?"Rendering":captionActive?"Captioning":assembling?"Assembling":train?.running?"Training":q.left?"Queued":lines.length?"Active":"Idle";
+      $("sideActivityBadge").textContent=st.state==="loading"?"Loading":studioActive?"Rendering":captionActive?"Captioning":assembling?"Assembling":train?.running?"Training":q.left?"Queued":lines.length?"Active":"Idle";
     }catch(e){$("sideActivityList").textContent="Activity unavailable: "+e.message;}
     finally{activityPending=false;}
   }
