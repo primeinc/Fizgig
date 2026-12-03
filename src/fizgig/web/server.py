@@ -873,7 +873,10 @@ def _studio_post(what, b, from_queue=False):
     if what.startswith("queue/"):            # Studio's own queue (studio_queue.py)
         act = what[len("queue/"):]
         if act == "add":
-            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"))
+            item = studio_queue.add(b.get("load"), b.get("render"), b.get("label"), b.get("lora"), b.get("model"), b.get("context"))
+            return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
+        if act == "rerun":
+            item = studio_queue.rerun(str(b.get("id") or ""))
             return {"ok": True, "id": item["id"], "queue": studio_queue.status()}
         if act == "remove":
             studio_queue.remove(str(b.get("id") or ""))
@@ -4030,6 +4033,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(studio.status())
         if path == "/api/studio/queue":             # Studio's own queue
             return self.json(studio_queue.status())
+        if path == "/api/studio/runs":       # durable saved render history (independent of queue trimming)
+            try:
+                limit = int((qs.get("limit") or ["100"])[0])
+                offset = int((qs.get("offset") or ["0"])[0])
+                if not 1 <= limit <= 200 or offset < 0:
+                    raise ValueError("Invalid history page.")
+            except (TypeError, ValueError):
+                return self.json({"error": "Invalid render-history pagination."}, 400)
+            return self.json(studio_queue.history(limit=limit, offset=offset,
+                                                  project_id=(qs.get("project") or [""])[0],
+                                                  item_id=(qs.get("id") or [""])[0]))
         if path == "/api/refmod/info":              # RefMod Toolkit: its choices, the desktop's last setup, presets
             from fizgig.web import refmod_studio as rms
             fams = rms.families()

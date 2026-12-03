@@ -5,7 +5,7 @@
   const ANCHOR='Describe visible content, subject, camera and lighting. Return JSON with "caption", "capture_time" (ISO 8601 date AND time only if explicitly readable in the image, otherwise null), and "timestamp_evidence" (exact visible text or null). Never guess time or events.';
   const MOTION="First two images are chronological start/end keystones. Any subsequent images are appearance references, not temporal anchors. Infer plausible motion connecting the first two within the stated interval; do not invent camera motion without visual evidence. Return an actionable video prompt.";
   const GLOBAL="Describe consistent subject, setting, appearance and camera across these ordered images. Distinguish uncertainty; return a continuity prompt.";
-  const fresh=()=>({version:1,name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
+  const fresh=()=>({version:1,id:uid(),name:"Untitled sequence",anchors:[],refs:[],prompts:{},global:"",override:"",overrideAuto:false,
     anchorInstruction:ANCHOR,motionInstruction:MOTION,globalInstruction:GLOBAL,
     frames:124,width:640,height:768,steps:6,turbo:.75,seed:42,mode:"pairwise",piece:73,base:"",checkpoint:"",lora:"",scale:1,sound:false,negative:"",settingsFamily:"minimax",modelSettings:{},jobs:[]});
   const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
@@ -23,6 +23,7 @@
   function validate(p){
     if(!p||p.version!==1||!Array.isArray(p.anchors)||!Array.isArray(p.refs)||!p.prompts||typeof p.prompts!=="object"||
       Array.isArray(p.prompts)||!Array.isArray(p.jobs))throw Error("Invalid sequence project.");
+    if(!p.id)p.id=uid();
     num(p.frames,2,100000,"Frames");const ids=new Set();
     for(const a of [...p.anchors,...p.refs]){
       if(!a||typeof a.id!=="string"||!/^[a-zA-Z0-9_-]+$/.test(a.id)||ids.has(a.id)||typeof a.path!=="string"||
@@ -290,6 +291,16 @@
       $("seqSettings").replaceChildren();$("seqModeHelp").textContent="Choose a supported video model to see its native controls.";
       $("seqRefHelp").textContent="Untimed appearance references remain available for analysis.";
     }
+    // The native planner is also the preflight gate; no GPU call is required.
+    let warning="";
+    try{plan(p,L);}catch(e){warning=e.message;}
+    const complete=p.anchors.filter(a=>String(a.caption||"").trim()).length;
+    const total=p.anchors.length, gapSummary=pairs(p);
+    $("seqReadiness").textContent=(warning?"Not ready: "+warning:"Ready to queue. ")+
+      " Captions "+complete+"/"+total+", transitions "+gapSummary.filter(x=>x.prompt.trim()).length+"/"+gapSummary.length+
+      (p.global.trim()?"; global continuity recorded.":"; global continuity missing.");
+    $("seqReadiness").classList.toggle("bad",!!warning);
+    $("seqRender").disabled=!!warning;
     drawJobs();
   }
   async function upload(files,ref){
@@ -310,9 +321,10 @@
     if(t.kind==="anchor")return {paths:[t.a.path],instruction:p.anchorInstruction,max_tokens:512};
     if(t.kind==="ref")return {paths:[t.a.path],instruction:"Describe this appearance reference only. Do not infer capture time.",max_tokens:384};
     if(t.kind==="global")return {paths:t.anchors.map(a=>a.path),instruction:p.globalInstruction,max_tokens:512};
-    const refs=p.refs.slice(0,6);return {paths:[t.a.path,t.b.path,...refs.map(x=>x.path)],max_tokens:512,
-      instruction:join(p.motionInstruction,"Interval: "+((t.b.frame-t.a.frame)/g().fps).toFixed(3)+" seconds.","Continuity: "+p.global,
-        "Start: "+(t.a.caption||""),"End: "+(t.b.caption||""),...p.refs.map((r,i)=>"Reference "+(i+1)+(i<6?" (image supplied)":" (caption only)")+": "+(r.caption||""))).slice(0,12000)};
+    const refs=p.refs.slice(0,6),instruction=join(p.motionInstruction,"Interval: "+((t.b.frame-t.a.frame)/g().fps).toFixed(3)+" seconds.","Continuity: "+p.global,
+        "Start: "+(t.a.caption||""),"End: "+(t.b.caption||""),...p.refs.map((r,i)=>"Reference "+(i+1)+(i<6?" (image supplied)":" (caption only)")+": "+(r.caption||"")));
+    if(instruction.length>12000)throw Error("Transition instruction is "+instruction.length+" characters; 12000 max. Shorten it or edit the advanced caption instructions. Nothing was submitted.");
+    return {paths:[t.a.path,t.b.path,...refs.map(x=>x.path)],max_tokens:512,instruction};
   }
   function apply(t,text){const a=[...p.anchors,...p.refs].find(x=>x.id===t.anchor);if(t.kind==="anchor"&&a)Object.assign(a,parse(text));
     else if(t.kind==="ref"&&a)a.caption=text;else if(t.kind==="global")p.global=t.append?join(p.global,text):text;else if(t.kind==="transition")p.prompts[t.transition]=text;}
@@ -321,7 +333,8 @@
     catch(e){say(e.message,true);}
   }
   async function caption(tasks){
-    if(busy||!tasks.length)return;
+    if(busy)return;
+    if(!tasks.length){say("Analysis already complete. Existing captions, transition prompts and manual edits were retained.");return;}
     if(p.pending){await recover();if(p.pending)return;}
     lock(true,"caption");cancelled=false;let completed=0;meter("seqTaskProgress",0,tasks.length,true);
     try{
@@ -338,16 +351,17 @@
   }
   async function recover(){if(busy||!p.pending)return;const t=p.pending;cancelled=false;lock(true,"caption");captionID=t.id;
     try{apply(t,await wait(t.id));delete p.pending;say("Recovered caption.");}catch(e){if(e.terminal)delete p.pending;if(cancelled&&e.status==="stopped")say("Caption batch stopped.");else say(e.message,true);}finally{captionID="";save();lock(false);draw();}}
-  function allTasks(){const tasks=p.anchors.map(a=>({kind:"anchor",a})).concat(p.refs.map(a=>({kind:"ref",a})));
-    for(let i=0;i<p.anchors.length;i+=7)tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
-    return tasks.concat(pairs(p).map(t=>({kind:"transition",...t})));
+  function allTasks(force=false){const tasks=p.anchors.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"anchor",a}))
+      .concat(p.refs.filter(a=>force||!String(a.caption||"").trim()).map(a=>({kind:"ref",a})));
+    if(force||!p.global.trim())for(let i=0;i<p.anchors.length;i+=7)tasks.push({kind:"global",anchors:p.anchors.slice(i?i-1:i,i+7),append:i>0});
+    return tasks.concat(pairs(p).filter(t=>force||!t.prompt.trim()).map(t=>({kind:"transition",...t})));
   }
   async function submit(only){
-    if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue");
+    if(busy)return;lock(true,"render");try{if(!L||L.key!==S.family||($("seqFamily").value&&$("seqFamily").value!==S.family))throw Error("Wait for the selected model layout.");const jobs=plan(p,L,only),q=await api("/api/studio/queue"),runId=uid();
       if(q.paused&&!confirm("Studio queue is paused. Add without resuming?"))return;
-      for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop()});
+      for(const j of jobs){const r=await api("/api/studio/queue/add",{load:j.load,render:j.render,label:"Sequence: "+j.label,model:j.model,lora:p.lora.split(/[\\/]/).pop(),context:{project_id:p.id,project_name:p.name,run_id:runId,strategy:p.mode,segment:j.label}});
         if(!r.id)throw Error(r.error||"Queue did not return an ID.");
-        p.jobs.push({id:r.id,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
+        p.jobs.push({id:r.id,runId,label:j.label,indices:j.indices,frames:j.frames,requested:j.requested,seed:j.seed,status:"waiting",paths:[],request:j});save();drawJobs();
       }say(jobs.length+" real Studio job(s) queued.");
     }catch(e){say(e.message,true);}finally{lock(false);draw();poll();}
   }
@@ -410,7 +424,20 @@
     try{const q=await api("/api/studio/queue");if(stale())return;let changed=false;
       for(const j of p.jobs){const live=q.items.find(x=>x.id===j.id);
         if(live){const v={status:live.status,paths:live.paths||[],error:live.error||"",metrics:live.metrics||null};if(j.status!==v.status||j.error!==v.error||JSON.stringify(j.paths)!==JSON.stringify(v.paths)||JSON.stringify(j.metrics)!==JSON.stringify(v.metrics)){Object.assign(j,v);changed=true;}}
-        else if(["waiting","loading","swapping","rendering"].includes(j.status)){j.status="unavailable";j.error="Job no longer appears in queue.";changed=true;}}
+        else if(["waiting","loading","swapping","rendering"].includes(j.status)){
+          try{
+            const saved=await api("/api/studio/runs?id="+encodeURIComponent(j.id));
+            if(stale())return;
+            const v=saved.item;
+            if(v&&["done","failed"].includes(v.status)){
+              Object.assign(j,{status:v.status,paths:v.paths||[],error:v.error||"",metrics:v.metrics||null});
+            }else{
+              j.status="unavailable";
+              j.error=saved.error||"Job missing from queue and render history.";
+            }
+          }catch(e){j.status="unavailable";j.error=e.message;}
+          changed=true;
+        }}
       if(changed)save();drawJobs();$("seqQueueStatus").textContent=q.paused?"Paused: "+q.reason:q.waiting||(q.job?"Studio queue active.":"Studio queue idle.");
       const st=await api("/api/studio/status");if(stale())return;
       $("seqDiagnostic").textContent=[st.status||st.state||"",Array.isArray(st.progress)?("Progress "+st.progress.join("/")):"",...(st.log||[])].filter(Boolean).join("\n");
@@ -455,7 +482,10 @@
       on(drop,"drop",e=>{if(e.dataTransfer.files.length){e.preventDefault();upload([...e.dataTransfer.files],ref);}});
     }
     on("seqRecover","click",()=>recover());
-    on("seqCaptionAll","click",()=>caption(allTasks()));on("seqCaptionAnchors","click",()=>caption(p.anchors.map(a=>({kind:"anchor",a}))));
+    on("seqCaptionAll","click",()=>caption(allTasks()));
+    on("seqReanalyzeAll","click",()=>{if(confirm("Replace existing captions, global continuity and transition prompts? This includes manual edits."))caption(allTasks(true));});
+    on("seqGlobalOnly","click",()=>caption(p.anchors.length?[{kind:"global",anchors:p.anchors,append:false}]:[]));
+    on("seqCaptionAnchors","click",()=>caption(p.anchors.map(a=>({kind:"anchor",a}))));
     on("seqInferAll","click",()=>caption(pairs(p).map(t=>({kind:"transition",...t}))));
     on("seqCancel","click",async()=>{cancelled=true;say("Cancellation requested.");if(captionID)await cancelCurrent(captionID);});
     on("seqUseTimes","click",()=>{const f=suggest(p);if(f&&confirm("Apply reviewed timestamps as relative spacing within current endpoint frames?")){p.anchors.forEach((a,i)=>a.frame=f[i]);save();draw();}});

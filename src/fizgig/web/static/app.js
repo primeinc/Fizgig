@@ -2193,6 +2193,7 @@ async function pollRun() {
   $("btnResume").style.display = !live && r.resume && !moveBusy ? "" : "none";
   renderWebQueue(r.web_queue || {items: []});
   queueSummary(r.web_queue || {items: []}, r);
+  if (window.FizgigStudioRuns) window.FizgigStudioRuns.activity(r);
   runLossTick(live);
   // Per-image loss on the run card while a run with the loss watch trains (Runs & outputs has it after): any of its
   // ticks runs the watch - per-image LR, the look warm-up and auto-recaption track every image too
@@ -13104,7 +13105,7 @@ function showTab(name) {
   if (name === "metadata") mdWire();
   if (name === "samples") loadGallery();
   if (name === "training") loadCheckpoints();
-  if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); }
+  if (name === "outputs") { loadRuns(); if (S.outputsOpen) loadOutputs(); if (window.FizgigStudioRuns) window.FizgigStudioRuns.open(); }
   if (S.pods.confirmDel) { S.pods.confirmDel = null; podsDraw(); }   // a Delete pod left open: gone, not waiting
   if (name === "pods") { podsLoad(); pickLoad(); }
   if (name === "helpers") helpLoad();

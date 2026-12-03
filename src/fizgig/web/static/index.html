@@ -145,6 +145,12 @@
           <button class="btn btn-sm btn-primary" id="sideQueueStart" style="display:none">Start queue</button>
           <span class="side-queue-open">Manage the queue ›</span>
         </div>
+        <div class="side-activity" id="sideActivity" aria-live="polite">
+          <div class="side-queue-head"><span class="side-queue-title">Running &amp; Studio</span><span class="run-badge" id="sideActivityBadge">Idle</span></div>
+          <div id="sideActivityList" class="side-queue-list">No Studio work running.</div>
+          <progress id="sideActivityProgress" max="1" value="0" aria-label="Studio worker step progress" hidden></progress>
+          <button type="button" class="btn btn-sm" id="sideActivityOpen">View render history</button>
+        </div>
         <div class="gpu-monitor" id="statusBar"></div>
         <a class="runpod-btn" id="sideDeploy" href="https://console.runpod.io/deploy?type=GPU&amp;gpu=RTX+5090&amp;count=1&amp;template=bdrdew7hxw&amp;ref=vkb387ep"
           target="_blank" rel="noopener" title="Run Fizgig on a rented GPU: the Pods tab's Rent a pod (pick a card, then add a 300 GB Volume disk on RunPod's page)"><i></i><span>Deploy on RunPod</span></a>
@@ -1384,9 +1390,11 @@
               <p id="seqRefHelp" class="seq-note">Reference photos do not have frame positions.</p><p class="seq-note">The VLM receives up to six reference images per transition (plus the two keystones); additional references contribute captions.</p><div id="seqRefs" class="seq-cards"></div>
             </div></div>
             <div class="section-card"><div class="card-title">Caption and infer</div><div class="card-content">
-              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
+              <div class="seq-actions"><button class="btn" type="button" id="seqCaptionAll">Analyze sequence and infer all</button><button class="btn" type="button" id="seqGlobalOnly">Refresh continuity</button><button class="btn" type="button" id="seqCaptionAnchors">Caption keystones</button><button class="btn" type="button" id="seqInferAll">Infer transitions</button><button class="btn" type="button" id="seqRecover" disabled>Recover pending caption</button></div>
               <label class="seq-field"><span>Global continuity prompt</span><textarea id="seqGlobal" rows="3"></textarea></label>
               <details><summary>Editable caption instructions</summary>
+                <div class="seq-actions"><button class="btn btn-sm" type="button" id="seqReanalyzeAll">Replace all existing analysis…</button></div>
+                <p class="seq-note">Advanced: overwrites captions, transition prompts and manual changes after confirmation.</p>
                 <label class="seq-field"><span>Keystone analysis</span><textarea id="seqAnchorInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Transition analysis</span><textarea id="seqMotionInstruction" rows="4"></textarea></label>
                 <label class="seq-field"><span>Global analysis</span><textarea id="seqGlobalInstruction" rows="4"></textarea></label>
@@ -1395,6 +1403,7 @@
             <div class="section-card"><div class="card-title">Inference</div><div class="card-content">
               <label class="seq-field"><span>Render strategy</span><select id="seqMode" disabled></select></label>
               <p id="seqModeHelp" class="seq-note"></p><p id="seqRangeNote" class="seq-note" role="status"></p><div id="seqSettings" class="seq-settings"></div>
+              <p class="seq-note" id="seqReadiness" role="status">Select a compatible model and analyze at least two keystones.</p>
               <label class="seq-field"><span>Optional window / continuation prompt override</span><textarea id="seqOverride" rows="5" placeholder="Leave blank to compile from transitions." aria-describedby="seqOverrideNote"></textarea></label><p id="seqOverrideNote" class="seq-note"></p>
               <div class="seq-actions"><button type="button" class="btn" id="seqCompose">Preview linked strategy prompt</button><button type="button" class="btn" id="seqRender">Queue inference</button></div>
             </div></div>
@@ -2052,6 +2061,11 @@
                 <button class="btn" id="webQueueClear" title="Take every queued run off the queue (a run training now carries on)">Clear queue</button></div>
             </div>
           </div>
+          <div class="section-card" id="studioRunsCard">
+            <div class="card-title"><span>Studio &amp; Sequence renders</span><button class="btn btn-sm" type="button" id="studioRunsReload">Reload</button></div>
+            <div class="card-desc">Saved render attempts, including completed work no longer shown in the Studio queue. Grouped by reconstruction project and run. Retry preserves the old result and creates a new attempt; archived videos cannot be continued from disk by the current native worker.</div>
+            <div class="card-content"><div id="studioRunsStatus" class="field-hint" role="status"></div><div id="studioRunsList" class="studio-runs-list"></div><button class="btn btn-sm" type="button" id="studioRunsMore" hidden>Load older renders</button></div>
+          </div>
           <div class="section-card">
             <div class="card-title"><span>Runs</span><button class="btn btn-sm" id="runsReload">Reload</button></div>
             <div class="card-content">
@@ -2525,6 +2539,7 @@
   <script src="/qrcode.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/model-library.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/caption-rules.js" onerror="fizgigRetry(this)"></script>
+  <script src="/fork/studio-runs.js" onerror="fizgigRetry(this)"></script>
   <script src="/fork/sequence-studio.js" onerror="fizgigRetry(this)"></script>
   <script src="/app.js" onerror="fizgigRetry(this)"></script>
 </body>

@@ -11,6 +11,7 @@ from fizgig.web import studio, studio_queue  # noqa: E402
 @pytest.fixture
 def q(tmp_path, monkeypatch):
     monkeypatch.setattr(studio_queue, "QUEUE_FILE", str(tmp_path / "studio_queue.json"))
+    monkeypatch.setattr(studio_queue, "HISTORY_FILE", str(tmp_path / "studio_runs.json"))
     studio_queue._q.update(items=[], paused=False, reason="", waiting="", job="", loaded=True)
     world = {"state": "idle", "rendering": False, "key": None, "loads": [], "renders": [], "busy": ""}
 
@@ -191,3 +192,49 @@ def test_studio_starts_nothing_while_a_run_waits(monkeypatch):
     with pytest.raises(ValueError):
         server._studio_post("render", {"state": {}})
     assert "training run" in server._studio_queue_busy()
+
+
+def test_completed_render_history_survives_queue_eviction_and_clear(q):
+    count = studio_queue.DONE_KEEP + 4
+    ids = []
+    for i in range(count):
+        item = _job(lora=f"lora-{i}")
+        ids.append(item["id"])
+        studio_queue.job_ended(item["id"], True, [f"/out/{i}.mp4"])
+    assert len(studio_queue.status()["items"]) == studio_queue.DONE_KEEP
+    records = studio_queue.history(limit=200)
+    assert not records["error"] and records["total"] == count
+    assert {r["id"] for r in records["items"]} == set(ids)
+    assert studio_queue.history(item_id=ids[0])["item"]["paths"] == ["/out/0.mp4"]
+    studio_queue.clear_done()
+    assert not studio_queue.status()["items"]
+    assert studio_queue.history(limit=200)["total"] == count
+
+
+def test_rerun_from_history_creates_new_request_without_overwriting(q):
+    item = studio_queue.add({"family": "klein", "primary": "lora"},
+                            {"state": {"seed": 99}, "extra": {}}, "seed-99",
+                            context={"project_id": "p1", "run_id": "r1", "strategy": "pairwise"})
+    studio_queue.job_ended(item["id"], True, ["/out/original.mp4"])
+    studio_queue.clear_done()
+    redo = studio_queue.rerun(item["id"])
+    assert redo["id"] != item["id"]
+    assert redo["status"] == "waiting" and not redo["paths"]
+    assert redo["render"] == item["render"] and redo["load"] == item["load"]
+    assert redo["context"]["retry_of"] == item["id"]
+    assert redo["context"]["project_id"] == "p1"
+    assert studio_queue.history(item_id=item["id"])["item"]["paths"] == ["/out/original.mp4"]
+    with pytest.raises(ValueError, match="finished or failed"):
+        studio_queue.rerun(redo["id"])
+
+
+def test_unreadable_history_is_never_overwritten(q):
+    from pathlib import Path
+    path = Path(studio_queue.HISTORY_FILE)
+    path.write_text("{corrupted", encoding="utf-8")
+    item = _job()
+    studio_queue.job_ended(item["id"], False, error="simulation")
+    assert path.read_text(encoding="utf-8") == "{corrupted"
+    assert studio_queue.status()["history_error"]
+    assert studio_queue.history()["error"]
+    assert studio_queue.history()["items"][0]["id"] == item["id"]

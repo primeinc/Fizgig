@@ -1,0 +1,79 @@
+/* Run the saved Studio/Sequence UI against native API and browser doubles. */
+const assert=require("node:assert/strict"),fs=require("node:fs");
+async function run(source){
+  let checks=0,clock=5000,rerunId="",navigated="",progress=[3,6];
+  const check=(ok,msg)=>{assert.ok(ok,msg);checks++;};
+  const jobs=[
+    {id:"j1",label:"Transition A to B",status:"done",model:"H3",seed:42,queued_at:"2026-12-03 01:00",queued_ts:30,
+      context:{project_id:"p1",project_name:"Sequence one",run_id:"r1",strategy:"pairwise",segment:"A to B"},
+      paths:["/out/one_original.mp4","/out/one_tweaked.mp4"],metrics:{render_seconds:14}},
+    {id:"j2",label:"Transition A to B",status:"failed",model:"H3",seed:43,queued_at:"2026-12-03 00:00",queued_ts:20,
+      context:{project_id:"p1",project_name:"Sequence one",run_id:"r2",strategy:"continuation",segment:"A to B"},
+      paths:["/out/two.mp4"],error:"render failed"},
+    {id:"j3",label:"Studio still",status:"waiting",model:"Klein",queued_at:"2026-12-02 20:00",queued_ts:10,
+      context:{},paths:[]}
+  ];
+  const ids=new Map();
+  function el(tag,attrs={},...kids){
+    const n={tag,attrs,style:{},dataset:{},handlers:{},hidden:!!attrs.hidden,disabled:false,
+      value:attrs.value||"",textContent:attrs.text||"",children:[],
+      append(...xs){for(const x of xs.flat(Infinity))if(x!=null)this.children.push(x);},
+      replaceChildren(...xs){this.children=[];this.append(...xs);},
+      addEventListener(k,fn){(this.handlers[k]||=[]).push(fn);},
+      removeAttribute(k){delete this.attrs[k];this.indeterminate=true;},
+      setAttribute(k,v){this.attrs[k]=v;},
+      load(){this.loaded=true;},async play(){},pause(){},
+      remove(){this.removed=true;},async click(){for(const f of this.handlers.click||[])await f();}};
+    for(const [k,v] of Object.entries(attrs))if(k.startsWith("on"))n.addEventListener(k.slice(2),v);
+    n.append(...kids);return n;
+  }
+  function $(id){if(!ids.has(id))ids.set(id,el("div",{id}));return ids.get(id);}
+  async function api(path,body){
+    if(path.startsWith("/api/studio/runs?id=")){
+      const id=decodeURIComponent(path.split("=")[1]),item=jobs.find(x=>x.id===id);
+      return {item:item?{...item,load:{family:"minimax"},render:{state:{seed:item.seed}}}:null};
+    }
+    if(path.startsWith("/api/studio/runs?"))return {items:jobs,total:jobs.length,error:""};
+    if(path==="/api/studio/queue/rerun"){
+      rerunId=body.id;
+      jobs.unshift({...jobs.find(x=>x.id===body.id),id:"rerun-new",status:"waiting",paths:[],
+        queued_ts:50,context:{project_id:"p1",run_id:"r3",retry_of:body.id}});
+      return {id:"rerun-new"};
+    }
+    if(path==="/api/studio/queue")return {items:[{id:"live",label:"Queued native render",status:"rendering"},
+      {id:"next",label:"Next native render",status:"waiting"}],job:"live",left:1,waiting:"",paused:false,reason:""};
+    if(path==="/api/studio/status")return {state:"ready",rendering:true,progress,status:"Rendering"};
+    throw Error("Unexpected endpoint "+path);
+  }
+  const win={};
+  new Function("window","$","el","api","TOKEN","showTab","Date",source)(win,$,el,api,"test-token",tab=>navigated=tab,{now:()=>clock});
+  const ui=win.FizgigStudioRuns;
+  const walk=n=>[n,...n.children.filter(x=>x&&typeof x==="object"&&x.children).flatMap(walk)];
+  const flush=async()=>{for(let i=0;i<12;i++)await Promise.resolve();};
+  ui.open();await flush();
+  let all=walk($("studioRunsList"));
+  check(all.filter(n=>n.attrs.class==="studio-run-project").length===2,"Sequence and native Studio are grouped separately");
+  check(all.filter(n=>n.attrs.class==="studio-run-attempt").length===3,"Two sequence attempts and a native Studio job");
+  check(all.some(n=>n.attrs.class==="studio-run-compare"),"Side-by-side comparison exists for multiple saved video variants");
+  check(all.some(n=>n.attrs.class==="studio-run-output"),"Saved output selectors rendered");
+  const chooser=all.find(n=>n.attrs.class==="studio-run-rerun");
+  await chooser.children.find(n=>n.tag==="button").click();
+  check(chooser.children.some(n=>n.tag==="select"),"Multiple versions require an explicit chooser");
+  chooser.children.find(n=>n.tag==="select").value="j2";
+  await chooser.children.find(n=>n.tag==="button"&&n.textContent==="Queue selected version").click();await flush();
+  check(rerunId==="j2","Exact selected historical job is rerun, never an arbitrary latest file");
+  check(jobs.some(j=>j.id==="j1"&&j.paths.length===2),"Historical original and tweaked MP4 variants remain intact");
+  ui.activity({running:true,lora:"MyLoRA",stage:"Training"});await flush();
+  const bar=$("sideActivityProgress");
+  check(bar.value===3&&bar.max===6&&!bar.hidden,"Sidebar displays native worker 3/6 step progress");
+  check(walk($("sideActivityList")).some(n=>n.textContent.includes("Training: MyLoRA")),"Training and Studio reported together");
+  clock+=3000;progress=null;
+  await ui.activity({running:false,state:"idle"});await flush();
+  check(bar.indeterminate&&!bar.hidden,"Unknown worker step count is indeterminate, not invented");
+  await $("sideActivityOpen").click();
+  check(navigated==="outputs","Sidebar Activity opens Runs and outputs");
+  return checks;
+}
+run(fs.readFileSync("src/fizgig/web/static/fork/studio-runs.js","utf8")).then(
+ n=>console.log("Studio runs behavioral assertions passed: "+n),
+ e=>{console.error(e.stack||e);process.exitCode=1;});

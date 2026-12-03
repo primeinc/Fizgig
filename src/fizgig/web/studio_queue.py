@@ -16,6 +16,7 @@ When it waits or pauses:
 server.py calls configure() with the load it does for Studio's Start and the GPU check; studio.py reports the end of
 each job's render through on_job_end.
 """
+import copy
 import json
 import os
 import threading
@@ -26,6 +27,7 @@ from fizgig.user_data import user_file
 from fizgig.web import studio
 
 QUEUE_FILE = user_file("studio_queue.json")
+HISTORY_FILE = user_file("studio_runs.json")  # completed requests survive queue eviction / Clear
 DONE_KEEP = 30                                 # finished / failed jobs kept in the list
 
 _lock = threading.Lock()
@@ -33,6 +35,79 @@ _q = {"items": [], "paused": False, "reason": "", "waiting": "", "job": "", "loa
 _hooks = {"load": None, "busy": None}
 _wake = threading.Event()
 _thread = []
+
+
+def _history_records():
+    """Read the separate, durable render history. Do not erase an unreadable file."""
+    try:
+        with open(HISTORY_FILE, encoding="utf-8") as f:
+            rows = json.load(f)
+    except FileNotFoundError:
+        return []
+    if not isinstance(rows, list) or any(not isinstance(r, dict) or not r.get("id") for r in rows):
+        raise ValueError("Invalid Studio render history; existing file was preserved.")
+    return rows
+
+
+def _archive_finished(item):
+    """Called under _lock *before* evicting a completed queue entry."""
+    rows = _history_records()
+    entry = copy.deepcopy(item)
+    rows = [r for r in rows if r.get("id") != item["id"]]
+    rows.append(entry)
+    tmp = HISTORY_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(rows, f, default=str)
+    os.replace(tmp, HISTORY_FILE)
+
+
+def history(limit=100, offset=0, project_id="", item_id=""):
+    """Recent render records independent of the 30-entry live scheduler window.
+
+    The compact list omits full GPU requests; an exact job id returns the stored
+    immutable submission for inspect/rerun. The existing queue remains authoritative
+    for waiting, loading, swapping and rendering state.
+    """
+    limit = max(1, min(200, int(limit)))
+    offset = max(0, int(offset))
+    with _lock:
+        try:
+            archived, error = _history_records(), ""
+        except (OSError, ValueError) as exc:
+            archived, error = [], str(exc)
+        records = {r["id"]: r for r in archived}
+        records.update({r["id"]: r for r in _q["items"]})
+        if item_id:
+            return {"item": copy.deepcopy(records.get(item_id)), "error": error}
+        rows = list(records.values())
+        if project_id:
+            rows = [r for r in rows if (r.get("context") or {}).get("project_id") == project_id]
+        rows.sort(key=lambda r: (str(r.get("queued_at") or ""), float(r.get("queued_ts") or 0)), reverse=True)
+        fields = ("id", "label", "status", "model", "lora", "queued_at", "queued_ts",
+                  "ended_at", "paths", "error", "metrics", "context")
+        return {"items": [{**{k: copy.deepcopy(r.get(k)) for k in fields},
+                           "seed": (r.get("render") or {}).get("state", {}).get("seed"),
+                           "steps": (r.get("render") or {}).get("extra", {}).get("video", {}).get("steps")}
+                          for r in rows[offset:offset + limit]],
+                "total": len(rows), "error": error}
+
+
+def rerun(item_id):
+    """Rerun a completed/failed immutable queue request as a new job; never overwrite outputs."""
+    with _lock:
+        records = {r["id"]: r for r in _history_records()}
+        records.update({r["id"]: r for r in _q["items"]})
+        src = records.get(item_id)
+        if not src or src.get("status") not in ("done", "failed"):
+            raise ValueError("Choose a finished or failed Studio render to rerun.")
+        if not isinstance(src.get("load"), dict) or not isinstance(src.get("render"), dict):
+            raise ValueError("That historical render has no reusable native request.")
+        load, render = copy.deepcopy(src["load"]), copy.deepcopy(src["render"])
+        label, lora, model = src.get("label"), src.get("lora"), src.get("model")
+        context = dict(src.get("context") or {})
+        context["retry_of"] = item_id
+        context["run_id"] = uuid.uuid4().hex[:12]
+    return add(load, render, label, lora, model, context)
 
 
 def _save():
@@ -61,6 +136,14 @@ def configure(load, busy):
                 if i.get("status") in ("loading", "swapping", "rendering"):
                     i["status"] = "waiting"
             _q["items"] = items
+            # Backfill the surviving entries of older installations once. This
+            # cannot recover outputs already evicted before this upgrade.
+            for i in items:
+                if i.get("status") in ("done", "failed"):
+                    try:
+                        _archive_finished(i)
+                    except (OSError, ValueError) as exc:
+                        _q["history_error"] = str(exc)
             if any(i.get("status") == "waiting" for i in items):
                 _q.update(paused=True, reason="Fizgig restarted.")
     if not _thread:
@@ -76,17 +159,21 @@ def _waiting():
 def status():
     with _lock:
         return {"items": [{k: i.get(k) for k in ("id", "label", "status", "paths", "error", "queued_at", "lora",
-                                                 "model", "metrics")} for i in _q["items"]],
+                                                 "model", "metrics", "context", "queued_ts")} for i in _q["items"]],
                 "paused": _q["paused"], "reason": _q["reason"], "waiting": _q["waiting"],
-                "left": len(_waiting()), "job": _q["job"]}
+                "left": len(_waiting()), "job": _q["job"], "history_error": _q.get("history_error", "")}
 
 
-def add(load, render, label, lora="", model=""):
+def add(load, render, label, lora="", model="", context=None):
     if not isinstance(load, dict) or not isinstance(render, dict) or not isinstance(render.get("state"), dict):
         raise ValueError("Not a Studio render.")
+    if context is not None and not isinstance(context, dict):
+        raise ValueError("Invalid render history context.")
+    allowed = ("project_id", "project_name", "run_id", "strategy", "segment", "retry_of")
+    context = {k: str((context or {}).get(k) or "")[:200] for k in allowed if (context or {}).get(k)}
     item = {"id": uuid.uuid4().hex[:10], "load": load, "render": render, "label": str(label or "")[:200],
             "lora": str(lora or ""), "model": str(model or ""), "status": "waiting", "paths": [], "error": "",
-            "queued_at": time.strftime("%Y-%m-%d %H:%M")}
+            "queued_at": time.strftime("%Y-%m-%d %H:%M"), "queued_ts": time.time(), "context": context}
     with _lock:
         _q["items"].append(item)
         _save()
@@ -162,8 +249,16 @@ def job_ended(job_id, ok, paths=None, error="", metrics=None):
                 it["metrics"] = dict(metrics)
         if _q["job"] == job_id:
             _q["job"] = ""
+        archive_ok = True
+        if it is not None:
+            try:
+                _archive_finished(it)
+                _q["history_error"] = ""
+            except (OSError, ValueError) as exc:
+                archive_ok = False
+                _q["history_error"] = str(exc)
         done = [i for i in _q["items"] if i.get("status") in ("done", "failed")]
-        if len(done) > DONE_KEEP:                # the oldest finished lines go
+        if archive_ok and len(done) > DONE_KEEP:                # the oldest finished lines go
             drop = {i["id"] for i in done[:len(done) - DONE_KEEP]}
             _q["items"] = [i for i in _q["items"] if i["id"] not in drop]
         _save()
@@ -173,6 +268,11 @@ def job_ended(job_id, ok, paths=None, error="", metrics=None):
 def _fail(it, why):
     with _lock:
         it.update(status="failed", error=why)
+        try:
+            _archive_finished(it)
+            _q["history_error"] = ""
+        except (OSError, ValueError) as exc:
+            _q["history_error"] = str(exc)
         if _q["job"] == it["id"]:
             _q["job"] = ""
         _save()
