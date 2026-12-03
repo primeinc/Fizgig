@@ -204,7 +204,8 @@ async function exercise(phase) {
   check(removed.ok && !(await lookup("saved:Scar")), "Could not delete the live preset");
   await capJobShow(reread);
   check(!S.cap.opts.models.includes(qwen), "Unavailable-model negative control did not remove Qwen");
-  check($("capModel").value === qwen && $("capModel").selectedOptions[0].textContent.includes("unavailable"),
+  check($("capModel").value === qwen && $("capModel").selectedOptions[0].disabled &&
+    $("capModel").selectedOptions[0].textContent.includes("unavailable"),
     "Unavailable queued model was silently replaced");
   check($("capTask").value === "saved:Scar" && $("capQueuedInstructionHint").style.display !== "none",
     "Queued task or snapshot is not visible when its model and preset are unavailable");

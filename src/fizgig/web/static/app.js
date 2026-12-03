@@ -10452,8 +10452,8 @@ async function loadCaptionOptions() {
   for (const m of o.models) model.append(el("option", {value: m, text: m}));
   // A queued model can become unavailable after submission. Never turn an option refresh
   // into an implicit edit of the job. Keep it selected and name the missing dependency.
-  const missing = S.capViewing && saved.model && !o.models.includes(saved.model);
-  if (missing) model.append(el("option", {value: saved.model, text: saved.model + " (unavailable)"}));
+  const missing = S.capViewing && S.cap.jobInstruction && saved.model && !o.models.includes(saved.model);
+  if (missing) model.append(el("option", {value: saved.model, text: saved.model + " (unavailable)", disabled: true}));
   model.value = missing || o.models.includes(saved.model) ? saved.model : o.default_model;
   S.cap.hint = o.secondary ?
     `Qwen3-VL captions with your secondary captioning model (${o.secondary}, set in Preferences), following an ` +
