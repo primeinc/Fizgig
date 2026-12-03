@@ -370,6 +370,17 @@ def run(root):
                 assert [paths for paths, prompt in batch_calls if '"capture_time"' in prompt] == [[p] for p in ordered]
                 global_calls = [paths for paths, prompt in batch_calls if prompt == large_project["globalInstruction"]]
                 assert global_calls == [ordered[:7], ordered[6:14], ordered[13:20]]
+                # Standalone Refresh continuity is the user-facing failure path
+                # that previously sent all 20 images to the eight-image worker.
+                standalone_start = len(calls)
+                prior_continuity = project()["global"]
+                page.locator("#seqGlobalOnly").click()
+                expect(page.locator("#seqStatus")).to_contain_text("Caption batch finished", timeout=15000)
+                standalone = calls[standalone_start:]
+                assert [paths for paths, prompt in standalone] == [ordered[:7], ordered[6:14], ordered[13:20]]
+                assert all(prompt == large_project["globalInstruction"] for paths, prompt in standalone)
+                assert len(project()["global"]) >= len(prior_continuity)
+
                 motion_calls = [paths for paths, prompt in batch_calls if prompt.startswith("First two images")]
                 assert motion_calls == [ordered[i:i+2] for i in range(19)]
                 assert len(large_project["prompts"]) == 19
